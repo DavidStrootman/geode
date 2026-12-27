@@ -1,0 +1,2 @@
+class LexerToken:
+    pass
