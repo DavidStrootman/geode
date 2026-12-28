@@ -33,6 +33,7 @@ _ENDS_STATEMENT = frozenset(
 _OPENERS = {TokenKind.LPAREN: "(", TokenKind.LBRACKET: "[", TokenKind.LBRACE: "{"}
 _CLOSERS = {TokenKind.RPAREN: "(", TokenKind.RBRACKET: "[", TokenKind.RBRACE: "{"}
 
+# D17.3
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", '"': '"'}
 
 
@@ -105,7 +106,7 @@ class _Lexer:
             elif char == '"':
                 self.string()
             elif char == ";":
-                # `;` separates statements (D4.3); inside brackets the parser rejects it (D4.18).
+                # `;` separates statements (D4.3); inside brackets the parser rejects it (D4.19).
                 span = self.source.span(self.pos, self.pos + 1)
                 self.tokens.append(Token(TokenKind.TERMINATOR, ";", span))
                 self.closed_partial = False
@@ -285,17 +286,6 @@ class _Lexer:
         if char in _ESCAPES:
             self.pos += 2
             return _ESCAPES[char]
-        if char == "x":
-            digits = text[self.pos + 2 : self.pos + 4]
-            if len(digits) == 2 and all(c in "0123456789abcdefABCDEF" for c in digits):
-                self.pos += 4
-                return chr(int(digits, 16))
-            raise self.error(
-                "`\\x` needs two hex digits",
-                start,
-                self.pos + 2,
-                hint="for example `\\x41`",
-            )
         if char == "u":
             if self.peek(2) == "{":
                 end = text.find("}", self.pos + 3)
@@ -318,7 +308,7 @@ class _Lexer:
             f"unknown escape `\\{shown}`",
             start,
             self.pos + 2,
-            hint='the escapes are \\n \\t \\r \\0 \\\\ \\" \\xHH and \\u{...}; write `\\\\` for a backslash',
+            hint='the escapes are \\n \\t \\r \\0 \\\\ \\" and \\u{...}; write `\\\\` for a backslash (D17.3, D17.4)',
         )
 
     def identifier(self) -> None:

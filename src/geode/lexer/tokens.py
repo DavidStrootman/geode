@@ -15,7 +15,7 @@ class TokenKind(enum.Enum):
     FLOAT = "float"
     STRING = "string"
 
-    # Keywords (D16.7)
+    # Keywords (D17.11)
     LET = "let"
     CONST = "const"
     FN = "fn"
@@ -31,7 +31,13 @@ class TokenKind(enum.Enum):
     STRUCT = "struct"
     EXTENDS = "extends"
     TYPE = "type"
-    IMPORT = "import"
+    USE = "use"
+    IMPORT = "import"  # reserved (D18.8)
+    FINALLY = "finally"  # reserved (D16.17)
+    RAISES = "raises"
+    TRY = "try"
+    CATCH = "catch"
+    WITH = "with"
     AS = "as"
     AND = "and"
     OR = "or"
@@ -55,6 +61,7 @@ class TokenKind(enum.Enum):
     ARROW = "->"
     FAT_ARROW = "=>"
     WALRUS = ":="
+    ELLIPSIS = "..."
 
     # Operators
     PLUS = "+"

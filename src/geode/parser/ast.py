@@ -42,21 +42,32 @@ class GenericType:
     span: Span
 
 
+class ParamKind(enum.Enum):
+    """Where a parameter may be passed (D5.11)."""
+
+    POSITIONAL_ONLY = "positional-only"
+    NORMAL = "normal"
+    KEYWORD_ONLY = "keyword-only"
+
+
 @node
 class FnTypeParam:
-    """A parameter of a function type; a named one is a keyword parameter (D9.10)."""
+    """A parameter of a function type: always named (D5.12); `= ...` marks a default (D5.17)."""
 
-    name: str | None
+    name: str
     type: TypeExpr
+    kind: ParamKind
+    has_default: bool
     span: Span
 
 
 @node
 class FnType:
-    """`fn(int, sep: str) -> int` (D5.3)."""
+    """`fn(x: int, /, *, sep: str = ...) -> int or raises E` (D5.3, D5.11, D16.6)."""
 
     params: tuple[FnTypeParam, ...]
     ret: TypeExpr
+    raises: tuple[NamedType, ...]
     span: Span
 
 
@@ -223,7 +234,7 @@ class UnaryOp:
 
 @node
 class TypeTest:
-    """`x is T`, `x is not T` (D10.17)."""
+    """`x is T`, `x is not T` (D10.13)."""
 
     value: Expr
     type: TypeExpr
@@ -435,6 +446,8 @@ class Param:
 
     name: str
     type: TypeExpr | None
+    default: Expr | None
+    kind: ParamKind
     span: Span
 
 
@@ -443,6 +456,8 @@ class FnDecl:
     name: str
     params: tuple[Param, ...]
     ret: TypeExpr
+    # The error types after `raises` (D16.3).
+    raises: tuple[NamedType, ...]
     body: Block
     name_span: Span
     span: Span
@@ -477,16 +492,64 @@ class TypeAlias:
 
 
 @node
-class Import:
-    """`import a.b.c [as d]` binds `d`, or the last part `c` (D17.1)."""
+class UseItem:
+    """One name bound by `use`: `a.b.c [as d]` binds `d`, or the last part `c` (D18.2, D18.3).
+
+    `module_only` is set for `self` in a group (D18.5), which always means the module.
+    """
 
     path: tuple[str, ...]
     alias: str | None
+    module_only: bool
     span: Span
 
     @property
     def bound_name(self) -> str:
         return self.alias if self.alias is not None else self.path[-1]
+
+
+@node
+class Use:
+    """`use a.b.c`, `use a.b.c as d` or a group `use a.b.(c, d as e, self)` (D18)."""
+
+    items: tuple[UseItem, ...]
+    span: Span
+
+
+@node
+class CatchClause:
+    """`catch err: T { ... }`; `name` is None for `catch _: T` (D16.7 to D16.10)."""
+
+    name: str | None
+    type: TypeExpr
+    body: Block
+    name_span: Span
+    span: Span
+
+
+@node
+class Try:
+    body: Block
+    catches: tuple[CatchClause, ...]
+    span: Span
+
+
+@node
+class WithItem:
+    """`name: T = expr` in a `with`; `name` is None for `_` (D16.15, D16.16)."""
+
+    name: str | None
+    type: TypeExpr
+    value: Expr
+    name_span: Span
+    span: Span
+
+
+@node
+class With:
+    items: tuple[WithItem, ...]
+    body: Block
+    span: Span
 
 
 type Stmt = (
@@ -506,7 +569,9 @@ type Stmt = (
     | FnDecl
     | StructDecl
     | TypeAlias
-    | Import
+    | Use
+    | Try
+    | With
 )
 
 

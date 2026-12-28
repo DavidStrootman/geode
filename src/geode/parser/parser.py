@@ -6,6 +6,9 @@ the syntax (names, scopes, flow) live in `geode.analysis`.
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Callable
+
 from geode.diagnostics import CompileError, Diagnostic
 from geode.lexer import Token, TokenKind, lex
 from geode.lexer.tokens import COMPOUND_ASSIGN
@@ -36,7 +39,7 @@ _TOKEN_TO_BINARY = {
     kind: op for level in _BINARY_LEVELS for kind, op in level.items()
 } | {K.POWER: ast.BinaryOp.POW}
 
-# Tokens that can't start a statement but can continue an expression (D4.17).
+# Tokens that can't start a statement but can continue an expression (D4.18).
 _CONTINUATION_TOKENS = frozenset(
     {
         K.PLUS,
@@ -234,7 +237,7 @@ class Parser:
         )
 
     def block(self, owner: str) -> ast.Block:
-        """A `{ ... }` block. The `{` must be on the same line as the token before it (D4.6, D4.16)."""
+        """A `{ ... }` block. The `{` must be on the same line as the token before it (D4.6, D4.14)."""
         token = self.tok
         if (
             token.kind is K.TERMINATOR
@@ -277,8 +280,26 @@ class Parser:
                 return self.struct_declaration()
             case K.TYPE:
                 return self.type_alias()
+            case K.USE:
+                return self.use_statement()
             case K.IMPORT:
-                return self.import_statement()
+                raise self.error(
+                    "`import` isn't used in Geode",
+                    token.span,
+                    "write `use a.b.c`, which binds the last part `c` (D18.1, D18.8)",
+                )
+            case K.TRY:
+                return self.try_statement()
+            case K.WITH:
+                return self.with_statement()
+            case K.CATCH:
+                raise self.error(
+                    "`catch` must be on the same line as the `}` before it",
+                    token.span,
+                    "write `} catch err: T {` after a `try` block (D4.14)",
+                )
+            case K.FINALLY:
+                raise self.finally_error(token)
             case K.IF:
                 return self.if_statement()
             case K.FOR:
@@ -312,10 +333,103 @@ class Parser:
                 raise self.error(
                     "`else` must be on the same line as the `}` before it",
                     token.span,
-                    "write `} else {` (D4.15)",
+                    "write `} else {` (D4.14)",
                 )
             case _:
                 return self.simple_statement()
+
+    def finally_error(self, token: Token) -> CompileError:
+        return self.error(
+            "`finally` isn't part of Geode",
+            token.span,
+            "use `with` so the resource cleans up after itself. For a one-off cleanup step, register it "
+            "on a `contextlib.ExitStack`: `with stack: ExitStack = ExitStack() { stack.callback(conn.close) ... }` (D16.17)",
+        )
+
+    def try_statement(self) -> ast.Try:
+        start = self.advance()
+        body = self.block("this `try`")
+        catches: list[ast.CatchClause] = []
+        while True:
+            if (
+                self.at(K.TERMINATOR)
+                and self.tok.newline
+                and self.peek().kind in (K.CATCH, K.FINALLY)
+            ):
+                if self.peek().kind is K.FINALLY:
+                    raise self.finally_error(self.peek())
+                raise self.error(
+                    "`catch` must be on the same line as the `}` before it",
+                    self.peek().span,
+                    "write `} catch err: T {` (D4.14)",
+                )
+            if self.at(K.FINALLY):
+                raise self.finally_error(self.tok)
+            if not self.at(K.CATCH):
+                break
+            catch_start = self.advance()
+            name = self.expect_ident("a name for the error, or `_`")
+            if not self.at(K.COLON):
+                raise self.error(
+                    "a `catch` needs a binding with a type",
+                    self.tok.span,
+                    f"write `catch {name.text}: ValueError {{` (D16.7)",
+                )
+            self.advance()
+            type_ = self.type_expr()
+            clause_body = self.block("this `catch`")
+            catches.append(
+                ast.CatchClause(
+                    None if name.text == "_" else name.text,
+                    type_,
+                    clause_body,
+                    name.span,
+                    self.span_from(catch_start.span),
+                )
+            )
+        if not catches:
+            raise self.error(
+                "a `try` needs at least one `catch`",
+                self.tok.span if not self.at(K.EOF) else start.span,
+                "add `catch err: ErrorType { ... }`; for cleanup without catching, use `with` (D16.7, D16.27)",
+            )
+        return ast.Try(body, tuple(catches), self.span_from(start.span))
+
+    def with_statement(self) -> ast.With:
+        start = self.advance()
+        items: list[ast.WithItem] = []
+        parenthesized = self.accept(K.LPAREN) is not None
+        while True:
+            if parenthesized and self.at(K.RPAREN):
+                break
+            name = self.expect_ident("a name for the resource, or `_`")
+            if not self.at(K.COLON):
+                raise self.error(
+                    f"`{name.text}` needs a type",
+                    name.span,
+                    f"write `with {name.text}: TextIO = open(path) {{` (D8.1, D16.15)",
+                )
+            self.advance()
+            type_ = self.type_expr()
+            self.expect(K.ASSIGN, "`=` and the resource")
+            value = self.expression()
+            items.append(
+                ast.WithItem(
+                    None if name.text == "_" else name.text,
+                    type_,
+                    value,
+                    name.span,
+                    self.span_from(name.span),
+                )
+            )
+            if not self.accept(K.COMMA):
+                break
+        if parenthesized:
+            self.expect(K.RPAREN, "`,` or `)`")
+        if not items:
+            raise self.error("a `with` needs at least one resource", start.span)
+        body = self.block("this `with`")
+        return ast.With(tuple(items), body, self.span_from(start.span))
 
     def simple_statement(self) -> ast.Stmt:
         token = self.tok
@@ -398,7 +512,7 @@ class Parser:
             raise self.error(
                 "`else` must be on the same line as the `}` before it",
                 self.peek().span,
-                "write `} else {` (D4.15)",
+                "write `} else {` (D4.14)",
             )
         if self.accept(K.ELSE):
             orelse = self.if_statement() if self.at(K.IF) else self.block("this `else`")
@@ -411,7 +525,7 @@ class Parser:
             raise self.error(
                 "a `for` loop has one loop variable",
                 self.tok.span,
-                "there's no tuple unpacking; loop over the items and index them (D6.13)",
+                "there's no tuple unpacking; loop over the items and index them (D6.15)",
             )
         if not self.at(K.COLON):
             raise self.error(
@@ -494,13 +608,7 @@ class Parser:
                 "declare a named `fn` at module level and bind state with a partial (D5.5)",
             )
         name = self.expect_ident("a function name")
-        self.expect(K.LPAREN)
-        params: list[ast.Param] = []
-        while not self.at(K.RPAREN):
-            params.append(self.param())
-            if not self.accept(K.COMMA):
-                break
-        self.expect(K.RPAREN, "`,` or `)`")
+        params = self.parameter_list(self.param)
         if not self.at(K.ARROW):
             raise self.error(
                 f"function `{name.text}` needs a return type",
@@ -508,17 +616,70 @@ class Parser:
                 "types are always written (D8.1); use `-> Nothing` for a function without a value",
             )
         self.advance()
-        ret = self.type_expr()
+        ret, raises = self.return_type()
         body = self.block(f"function `{name.text}`")
         return ast.FnDecl(
-            name.text, tuple(params), ret, body, name.span, self.span_from(start.span)
+            name.text,
+            tuple(params),
+            ret,
+            raises,
+            body,
+            name.span,
+            self.span_from(start.span),
         )
 
-    def param(self) -> ast.Param:
-        if self.at(K.STAR, K.POWER):
+    def parameter_list[P: (ast.Param, ast.FnTypeParam)](
+        self, parse_one: Callable[[ast.ParamKind], P]
+    ) -> list[P]:
+        """`( ... )` with the `/` and `*` markers of D5.11."""
+        self.expect(K.LPAREN)
+        params: list[P] = []
+        seen_slash = False
+        seen_star: Token | None = None
+        while not self.at(K.RPAREN):
+            token = self.tok
+            if token.kind is K.SLASH:
+                if not params or seen_slash or seen_star is not None:
+                    raise self.error(
+                        "`/` must follow at least one parameter, before any `*`",
+                        token.span,
+                    )
+                self.advance()
+                seen_slash = True
+                params = [
+                    dataclasses.replace(p, kind=ast.ParamKind.POSITIONAL_ONLY)
+                    for p in params
+                ]
+            elif token.kind is K.STAR and self.peek().kind in (K.COMMA, K.RPAREN):
+                if seen_star is not None:
+                    raise self.error("`*` can appear only once", token.span)
+                self.advance()
+                seen_star = token
+            elif token.kind in (K.STAR, K.POWER):
+                raise self.error(
+                    "`*args` and `**kwargs` aren't supported",
+                    token.span,
+                    "a bare `*` marks the keyword-only parameters after it (D5.11, D5.22)",
+                )
+            else:
+                kind = (
+                    ast.ParamKind.KEYWORD_ONLY
+                    if seen_star is not None
+                    else ast.ParamKind.NORMAL
+                )
+                params.append(parse_one(kind))
+            if not self.accept(K.COMMA):
+                break
+        self.expect(K.RPAREN, "`,` or `)`")
+        if seen_star is not None and not any(
+            p.kind is ast.ParamKind.KEYWORD_ONLY for p in params
+        ):
             raise self.error(
-                "`*args` and `**kwargs` aren't supported (D5.12)", self.tok.span
+                "a `*` must be followed by at least one parameter", seen_star.span
             )
+        return params
+
+    def param(self, kind: ast.ParamKind) -> ast.Param:
         name = self.expect_ident("a parameter name")
         type_: ast.TypeExpr | None = None
         if self.accept(K.COLON):
@@ -529,11 +690,67 @@ class Parser:
                 name.span,
                 f"write `{name.text}: int`; only `self` has no type (D8.1, D15.4)",
             )
-        if self.at(K.ASSIGN):
+        default: ast.Expr | None = None
+        if self.accept(K.ASSIGN):
+            default = self.expression()
+        return ast.Param(name.text, type_, default, kind, self.span_from(name.span))
+
+    def fn_type_param(self, kind: ast.ParamKind) -> ast.FnTypeParam:
+        start = self.tok
+        if not (start.kind is K.IDENT and self.peek().kind is K.COLON):
             raise self.error(
-                "parameters can't have default values (D5.10)", self.tok.span
+                "a function type names every parameter",
+                start.span,
+                "write the parameter with its name, for example `fn(message: str) -> Nothing` (D5.12)",
             )
-        return ast.Param(name.text, type_, self.span_from(name.span))
+        self.advance()
+        self.advance()
+        type_ = self.type_expr()
+        has_default = False
+        if self.accept(K.ASSIGN):
+            if not self.at(K.ELLIPSIS):
+                raise self.error(
+                    "a function type marks a default with `= ...`, without the value",
+                    self.tok.span,
+                    f"write `{start.text}: ... = ...` (D5.17)",
+                )
+            self.advance()
+            has_default = True
+        return ast.FnTypeParam(
+            start.text, type_, kind, has_default, self.span_from(start.span)
+        )
+
+    def return_type(self) -> tuple[ast.TypeExpr, tuple[ast.NamedType, ...]]:
+        """A return type with an optional `or raises E or F` at the end (D16.3, D16.4)."""
+        ret = self.type_expr(allow_raises=True)
+        raises: list[ast.NamedType] = []
+        if self.at(K.OR) and self.peek().kind is K.RAISES:
+            self.advance()
+            self.advance()
+            while True:
+                if self.at(K.RAISES):
+                    raise self.error(
+                        "`raises` appears only once; list every error after it",
+                        self.tok.span,
+                        "(D16.4)",
+                    )
+                error_type = self.type_primary()
+                if not isinstance(error_type, ast.NamedType):
+                    raise self.error(
+                        "only error types can follow `raises`",
+                        error_type.span,
+                        "every type after `raises` is an error type (D16.4)",
+                    )
+                raises.append(error_type)
+                if not self.accept(K.OR):
+                    break
+        elif self.at(K.RAISES):
+            raise self.error(
+                "`raises` follows the return type",
+                self.tok.span,
+                "write `-> int or raises ParseError`, or `-> Nothing or raises ParseError` (D16.4)",
+            )
+        return ret, tuple(raises)
 
     def struct_declaration(self) -> ast.StructDecl:
         start = self.advance()
@@ -602,20 +819,64 @@ class Parser:
         type_ = self.type_expr()
         return ast.TypeAlias(name.text, type_, name.span, self.span_from(start.span))
 
-    def import_statement(self) -> ast.Import:
+    def use_statement(self) -> ast.Use:
+        """`use a.b.c [as d]` or `use a.b.(c, d as e, self)` (D18.1 to D18.7)."""
         start = self.advance()
         parts = [self.expect_ident("a module name").text]
         while self.accept(K.DOT):
+            if self.at(K.STAR):
+                raise self.error(
+                    "there are no glob imports",
+                    self.tok.span,
+                    "write out every name, for example `use a.b.(c, d)` (D18.7)",
+                )
+            if self.at(K.LPAREN):
+                return self.use_group(tuple(parts), start)
             parts.append(self.expect_ident("a name after `.`").text)
         alias: str | None = None
         if self.accept(K.AS):
             alias = self.expect_ident("a name after `as`").text
-        return ast.Import(tuple(parts), alias, self.span_from(start.span))
+        item = ast.UseItem(tuple(parts), alias, False, self.span_from(start.span))
+        return ast.Use((item,), self.span_from(start.span))
+
+    def use_group(self, parent: tuple[str, ...], start: Token) -> ast.Use:
+        self.advance()
+        items: list[ast.UseItem] = []
+        while not self.at(K.RPAREN):
+            name = self.expect_ident("a name in the group")
+            if self.at(K.DOT):
+                raise self.error(
+                    "an item in a `use` group is a single name",
+                    self.tok.span,
+                    "write a separate `use` for a deeper path (D18.22)",
+                )
+            alias: str | None = None
+            if self.accept(K.AS):
+                alias = self.expect_ident("a name after `as`").text
+            if name.text == "self":
+                # `self` binds the module itself (D18.5).
+                items.append(
+                    ast.UseItem(parent, alias, True, self.span_from(name.span))
+                )
+            else:
+                items.append(
+                    ast.UseItem(
+                        (*parent, name.text), alias, False, self.span_from(name.span)
+                    )
+                )
+            if not self.accept(K.COMMA):
+                break
+        self.expect(K.RPAREN, "`,` or `)`")
+        if not items:
+            raise self.error(
+                "a `use` group needs at least one name", self.previous.span
+            )
+        return ast.Use(tuple(items), self.span_from(start.span))
 
     # -- types -------------------------------------------------------------
 
-    def type_expr(self) -> ast.TypeExpr:
-        """A type; `or` makes a union (D8.4)."""
+    def type_expr(self, allow_raises: bool = False) -> ast.TypeExpr:
+        """A type; `or` makes a union (D8.4). It stops before `or raises` in a return type."""
         first = self.type_primary()
         if self.at(K.PIPE):
             raise self.error(
@@ -626,8 +887,19 @@ class Parser:
         if not self.at(K.OR):
             return first
         options = [first]
-        while self.accept(K.OR):
+        while self.at(K.OR):
+            if self.peek().kind is K.RAISES:
+                if allow_raises:
+                    break
+                raise self.error(
+                    "`raises` is only allowed in return types and function types",
+                    self.peek().span,
+                    "(D16.4)",
+                )
+            self.advance()
             options.append(self.type_primary())
+        if len(options) == 1:
+            return first
         return ast.UnionType(tuple(options), first.span.to(options[-1].span))
 
     def type_primary(self) -> ast.TypeExpr:
@@ -640,29 +912,10 @@ class Parser:
             )
         if token.kind is K.FN:
             self.advance()
-            self.expect(K.LPAREN)
-            params: list[ast.FnTypeParam] = []
-            while not self.at(K.RPAREN):
-                param_start = self.tok.span
-                param_name: str | None = None
-                if self.at(K.IDENT) and self.peek().kind is K.COLON:
-                    param_name = self.advance().text
-                    self.advance()
-                elif params and params[-1].name is not None:
-                    raise self.error(
-                        "positional parameters come before named ones in a function type (D9.10)",
-                        self.tok.span,
-                    )
-                param_type = self.type_expr()
-                params.append(
-                    ast.FnTypeParam(param_name, param_type, self.span_from(param_start))
-                )
-                if not self.accept(K.COMMA):
-                    break
-            self.expect(K.RPAREN, "`,` or `)`")
+            params = self.parameter_list(self.fn_type_param)
             self.expect(K.ARROW, "`->` and the return type")
-            ret = self.type_expr()
-            return ast.FnType(tuple(params), ret, self.span_from(token.span))
+            ret, raises = self.return_type()
+            return ast.FnType(tuple(params), ret, raises, self.span_from(token.span))
         if token.kind is K.LPAREN:
             self.advance()
             inner = self.type_expr()
@@ -861,7 +1114,7 @@ class Parser:
             )
         if token.kind is K.PLUS:
             raise self.error(
-                "there's no unary `+` (D10.13)", token.span, "remove the `+`"
+                "there's no unary `+` (D10.22)", token.span, "remove the `+`"
             )
         return self.power()
 
