@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import builtins as python_builtins
 import enum
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import assert_never
 
 from geode import builtins
+from geode.analysis.missing import check_missing
+from geode.analysis.resources import ResourceChecker
 from geode.diagnostics import CompileError, Diagnostic
 from geode.parser import ast
 from geode.source import Span
@@ -34,6 +37,8 @@ class What(enum.Enum):
     IMPORT = "import"
     BUILTIN = "builtin"
     SUPER = "super"
+    CATCH = "error binding"
+    RESOURCE = "`with` binding"
 
 
 @dataclass(eq=False, slots=True)
@@ -58,6 +63,10 @@ class Scope:
     names: dict[str, Binding] = field(default_factory=dict)
 
 
+# A statically known error class: a Python class, a struct name, or a dotted name from `use`.
+type ErrorClass = tuple[str, object]
+
+
 @dataclass(eq=False, slots=True)
 class FnContext:
     decl: ast.FnDecl
@@ -67,6 +76,11 @@ class FnContext:
     # Names of blocks that have ended, for the D13.7 hint.
     ended: dict[str, Span] = field(default_factory=dict)
     loop_depth: int = 0
+    # Error classes caught by the `try` blocks around the current statement (D16.26).
+    catch_stack: list[list[ErrorClass]] = field(default_factory=list)
+    # The listed error types (D16.3) and whether a `raise` used each one (D16.20).
+    listed: list[tuple[ast.NamedType, list[ErrorClass]]] = field(default_factory=list)
+    used_listed: set[int] = field(default_factory=set)
 
 
 @dataclass(slots=True)
@@ -105,8 +119,8 @@ _FOREIGN_NAMES = {
     "None": "Geode has no `None` (D12.2); absence comes from a bare `return`, and `x is Nothing` tests for it",
     "null": "Geode has no `null`; absence is written as the type `Nothing` (D12.1)",
     "nil": "Geode has no `nil`; absence is written as the type `Nothing` (D12.1)",
-    "true": "booleans are written `True` and `False` (D16.1)",
-    "false": "booleans are written `True` and `False` (D16.1)",
+    "true": "booleans are written `True` and `False` (D17.1)",
+    "false": "booleans are written `True` and `False` (D17.1)",
 }
 
 _LOWERCASE_COLLECTIONS = {
@@ -208,6 +222,28 @@ def _literal_key(expr: ast.Expr) -> object | None:
             return None
 
 
+def _immutable_literal(expr: ast.Expr) -> bool:
+    match expr:
+        case ast.IntLit() | ast.FloatLit() | ast.StrLit() | ast.BoolLit():
+            return True
+        case ast.UnaryOp(op=ast.UnaryOpKind.NEG, operand=ast.IntLit() | ast.FloatLit()):
+            return True
+        case _:
+            return False
+
+
+def _dotted(expr: ast.Expr) -> tuple[str, ...] | None:
+    """`a.b.c` as parts, if the expression is only names and attributes."""
+    match expr:
+        case ast.Name(name=name):
+            return (name,)
+        case ast.Attribute(obj=obj, name=name):
+            base = _dotted(obj)
+            return None if base is None else (*base, name)
+        case _:
+            return None
+
+
 class _Resolver:
     def __init__(self, module: ast.Module) -> None:
         self.module = module
@@ -249,8 +285,40 @@ class _Resolver:
             for method in struct.methods:
                 self.function(method, is_method=True)
         self.block_flow(self.module.body)
+        self.extra_checks()
         self.diagnostics.sort(key=lambda d: d.span.start if d.span else -1)
         return Analysis(self.module, self.diagnostics, self.names, self.module_scope)
+
+    def extra_checks(self) -> None:
+        """The `MISSING` guard check and the `with` warning, which need resolved names."""
+        functions = list(self.functions.values()) + [
+            m for s in self.structs.values() for m in s.methods
+        ]
+        for decl in functions:
+            check_missing(decl, self.diagnostics.append)
+            ResourceChecker(self.python_name, self.diagnostics.append).run(
+                decl.body.stmts
+            )
+        ResourceChecker(self.python_name, self.diagnostics.append).run(self.module.body)
+
+    def python_name(self, expr: ast.Expr) -> str | None:
+        """The dotted Python name a callee refers to, if it comes from a builtin or `use`."""
+        parts = _dotted(expr)
+        if parts is None:
+            return None
+        root = parts[0]
+        binding: Binding | None
+        if isinstance(expr, ast.Name):
+            binding = self.names.get(expr)
+        else:
+            binding = self.module_scope.get(root)
+        if binding is None:
+            return None
+        if binding.kind is BindingKind.BUILTIN:
+            return ".".join(parts)
+        if binding.what is What.IMPORT and isinstance(binding.decl, ast.UseItem):
+            return ".".join(binding.decl.path + parts[1:])
+        return None
 
     def collect_module_names(self) -> None:
         for stmt in self.module.body:
@@ -288,29 +356,37 @@ class _Resolver:
                         span,
                         stmt,
                     )
-                case ast.Import(span=span):
-                    name = stmt.bound_name
-                    binding = Binding(
-                        name, BindingKind.MODULE, What.IMPORT, None, span, stmt
-                    )
+                case ast.Use(items=items):
+                    for item in items:
+                        self.add_module_binding(
+                            Binding(
+                                item.bound_name,
+                                BindingKind.MODULE,
+                                What.IMPORT,
+                                None,
+                                item.span,
+                                item,
+                            )
+                        )
+                    continue
                 case _:
                     continue
-            existing = self.module_scope.get(binding.name)
-            if existing is not None:
-                if (
-                    existing.what is not What.FUNCTION
-                    or binding.what is not What.FUNCTION
-                ):
-                    assert existing.span is not None
-                    self.error(
-                        f"`{binding.name}` is already declared at module level",
-                        binding.span,
-                        f"the first declaration is at {existing.span.line}:{existing.span.column}",
-                    )
-                continue
-            self.module_scope[binding.name] = binding
-            if binding.what in (What.FUNCTION, What.STRUCT, What.TYPE):
-                self.declared_so_far.add(binding.name)
+            self.add_module_binding(binding)
+
+    def add_module_binding(self, binding: Binding) -> None:
+        existing = self.module_scope.get(binding.name)
+        if existing is not None:
+            if existing.what is not What.FUNCTION or binding.what is not What.FUNCTION:
+                assert existing.span is not None
+                self.error(
+                    f"`{binding.name}` is already declared at module level",
+                    binding.span,
+                    f"the first declaration is at {existing.span.line}:{existing.span.column}",
+                )
+            return
+        self.module_scope[binding.name] = binding
+        if binding.what in (What.FUNCTION, What.STRUCT, What.TYPE):
+            self.declared_so_far.add(binding.name)
 
     # -- scopes --------------------------------------------------------------
 
@@ -397,8 +473,9 @@ class _Resolver:
                 self.struct(stmt)
             case ast.TypeAlias(type=type_):
                 self.check_type(type_)
-            case ast.Import():
-                self.declared_so_far.add(stmt.bound_name)
+            case ast.Use(items=items):
+                for item in items:
+                    self.declared_so_far.add(item.bound_name)
             case ast.Let():
                 self.let(stmt, module_level=True)
             case _:
@@ -476,7 +553,7 @@ class _Resolver:
             seen[item.name] = item.span
             self.check_type(item.type)
             if item.default is not None:
-                # Defaults are evaluated in module context (D15.12).
+                # Defaults are evaluated in module context (D15.17).
                 saved, self.fn = self.fn, None
                 saved_declared = self.declared_so_far
                 self.declared_so_far = set(self.module_scope)
@@ -492,6 +569,7 @@ class _Resolver:
                 )
             seen[method.name] = method.name_span
             self.check_signature(method, is_method=True)
+            self.check_dunder(decl, method)
 
     def check_signature(self, decl: ast.FnDecl, is_method: bool) -> None:
         names: set[str] = set()
@@ -517,13 +595,255 @@ class _Resolver:
                     )
             elif param.type is not None:
                 self.check_type(param.type)
+        self.check_defaults(decl)
+        for error_type in decl.raises:
+            self.check_type(error_type)
+            if not self.is_error_type(error_type):
+                self.error(
+                    f"`{error_type.name}` isn't an error type",
+                    error_type.span,
+                    "only error types can follow `raises`; an error type extends `Exception` (D16.2, D16.4)",
+                )
         if is_method and (not decl.params or decl.params[0].name != "self"):
             self.error(
                 f"method `{decl.name}` must take `self` as its first parameter",
                 decl.name_span,
-                "there are no static methods yet (D5.13)",
+                "there are no static methods yet (D5.23)",
             )
         self.check_type(decl.ret, return_position=True)
+
+    def check_defaults(self, decl: ast.FnDecl) -> None:
+        """D5.10, D5.13, D5.14, D5.30."""
+        seen_default: ast.Param | None = None
+        for param in decl.params:
+            if param.default is None:
+                if (
+                    seen_default is not None
+                    and param.kind is not ast.ParamKind.KEYWORD_ONLY
+                    and param.name != "self"
+                ):
+                    self.error(
+                        f"parameter `{param.name}` needs a default, because `{seen_default.name}` before it has one",
+                        param.span,
+                        "parameters with defaults come after those without (D5.10)",
+                    )
+                continue
+            if param.kind is not ast.ParamKind.KEYWORD_ONLY:
+                seen_default = param
+            if param.name == "self":
+                self.error("`self` can't have a default value", param.span)
+                continue
+            self.check_default_value(param.name, param.default, param.type)
+
+    def check_default_value(
+        self, name: str, default: ast.Expr, type_: ast.TypeExpr | None
+    ) -> None:
+        if isinstance(default, ast.Name) and default.name == builtins.MISSING_NAME:
+            if type_ is not None and not self.type_includes(type_, "Missing"):
+                self.error(
+                    f"parameter `{name}` has the default `MISSING`, so its type needs `or Missing`",
+                    default.span,
+                    f"for example `{name}: List[int] or Missing = MISSING` (D5.14)",
+                )
+            return
+        collection = self.collection_type(type_) if type_ is not None else None
+        if _immutable_literal(default) or (
+            isinstance(default, ast.ListLit)
+            and collection is not None
+            and collection.base.name == "Tuple"
+            and all(_immutable_literal(element) for element in default.elements)
+        ):
+            return
+        self.error(
+            f"the default value of `{name}` must be immutable",
+            default.span,
+            "use a number, string, `bool` or a `Tuple` of these; for a mutable value use "
+            f"`{name}: List[int] or Missing = MISSING` and a guard `if {name} is Missing {{ {name} = [] }}` "
+            "(D5.13, D5.14, D5.30)",
+        )
+
+    def type_includes(self, type_: ast.TypeExpr, name: str) -> bool:
+        type_ = self.resolve_alias(type_)
+        if isinstance(type_, ast.NamedType):
+            return type_.parts == (name,)
+        if isinstance(type_, ast.UnionType):
+            return any(self.type_includes(option, name) for option in type_.options)
+        return False
+
+    def check_dunder(self, struct: ast.StructDecl, method: ast.FnDecl) -> None:
+        """D15.20 to D15.23."""
+        name = method.name
+        if not (name.startswith("__") and name.endswith("__")):
+            return
+        if name != "__eq__":
+            self.error(
+                f"`{name}` isn't supported yet",
+                method.name_span,
+                "only `__eq__` can be defined in a struct for now (D15.22)",
+            )
+            return
+        params = [p for p in method.params if p.name != "self"]
+        ok = (
+            len(params) == 1
+            and isinstance(params[0].type, ast.NamedType)
+            and params[0].type.parts == (struct.name,)
+            and is_named(method.ret, "bool")
+        )
+        if not ok:
+            self.error(
+                f"`__eq__` of `{struct.name}` must take one other `{struct.name}` and return `bool`",
+                method.name_span,
+                f"write `fn __eq__(self, other: {struct.name}) -> bool` (D15.20, D15.23)",
+            )
+
+    # -- error classes (D16) ---------------------------------------------------
+
+    def error_class_of_name(self, parts: tuple[str, ...]) -> list[ErrorClass] | None:
+        """The error classes a written name stands for, or None if it isn't a known class."""
+        name = parts[0]
+        if len(parts) == 1:
+            if name in self.structs:
+                return [("struct", name)]
+            if name in self.aliases:
+                return self.error_classes_of_type(self.aliases[name].type, {name})
+            if name in builtins.EXCEPTION_NAMES:
+                return [("py", getattr(python_builtins, name))]
+        binding = self.module_scope.get(name)
+        if (
+            binding is not None
+            and binding.what is What.IMPORT
+            and isinstance(binding.decl, ast.UseItem)
+        ):
+            path = binding.decl.path + parts[1:]
+            if len(path) == 2 and path[0] == "builtins":
+                value = getattr(python_builtins, path[1], None)
+                if isinstance(value, type):
+                    return [("py", value)]
+            return [("import", ".".join(path))]
+        return None
+
+    def error_classes_of_type(
+        self, type_: ast.TypeExpr, seen: set[str] | None = None
+    ) -> list[ErrorClass] | None:
+        seen = seen or set()
+        match type_:
+            case ast.NamedType(parts=parts):
+                if len(parts) == 1 and parts[0] in self.aliases:
+                    if parts[0] in seen:
+                        return None
+                    return self.error_classes_of_type(
+                        self.aliases[parts[0]].type, seen | {parts[0]}
+                    )
+                return self.error_class_of_name(parts)
+            case ast.UnionType(options=options):
+                result: list[ErrorClass] = []
+                for option in options:
+                    found = self.error_classes_of_type(option, seen)
+                    if found is None:
+                        return None
+                    result.extend(found)
+                return result
+            case _:
+                return None
+
+    def base_class(self, cls: ErrorClass) -> ErrorClass | None:
+        kind, value = cls
+        if kind == "struct":
+            struct = self.structs.get(str(value))
+            if struct is None or struct.base is None:
+                return None
+            found = self.error_class_of_name(struct.base.parts)
+            return found[0] if found else None
+        return None
+
+    def covers(self, listed: ErrorClass, raised: ErrorClass) -> bool:
+        """Whether `raised` is `listed` or, as far as is known, a subclass of it (D16.25)."""
+        seen: list[ErrorClass] = []
+        current: ErrorClass | None = raised
+        while current is not None and current not in seen:
+            if current == listed:
+                return True
+            if current[0] == "py" and listed[0] == "py":
+                a, b = current[1], listed[1]
+                return isinstance(a, type) and isinstance(b, type) and issubclass(a, b)
+            seen.append(current)
+            current = self.base_class(current)
+        return False
+
+    def is_error_class(self, cls: ErrorClass) -> bool:
+        current: ErrorClass | None = cls
+        seen: list[ErrorClass] = []
+        while current is not None and current not in seen:
+            kind, value = current
+            if kind == "py":
+                return isinstance(value, type) and issubclass(value, BaseException)
+            if kind == "import":
+                return True  # unknown until the type checker exists (D16.27)
+            seen.append(current)
+            current = self.base_class(current)
+        return False
+
+    def is_error_type(self, type_: ast.TypeExpr) -> bool:
+        classes = self.error_classes_of_type(type_)
+        return classes is not None and all(self.is_error_class(c) for c in classes)
+
+    def describe_class(self, cls: ErrorClass) -> str:
+        kind, value = cls
+        if kind == "py" and isinstance(value, type):
+            return value.__name__
+        return str(value)
+
+    def raised_classes(self, expr: ast.Expr) -> list[ErrorClass] | None:
+        """What a `raise` raises, if known before running (D16.24)."""
+        target = expr.func if isinstance(expr, ast.Call) else expr
+        parts = _dotted(target)
+        if parts is not None:
+            binding = self.lookup(parts[0])
+            if binding is not None and binding.what in (
+                What.STRUCT,
+                What.IMPORT,
+                What.BUILTIN,
+            ):
+                return self.error_class_of_name(parts)
+            if (
+                binding is not None
+                and len(parts) == 1
+                and not isinstance(expr, ast.Call)
+                and binding.type is not None
+            ):
+                return self.error_classes_of_type(binding.type)
+        return None
+
+    def check_raise(self, stmt: ast.Raise) -> None:
+        if self.fn is None:
+            return
+        classes = self.raised_classes(stmt.value)
+        if classes is None:
+            self.error(
+                "Geode can't tell which error this raises",
+                stmt.value.span,
+                "raise a constructor call such as `raise ParseError(text=t)`, or a variable with a written error type (D16.24)",
+            )
+            return
+        for raised in classes:
+            if any(
+                self.covers(caught, raised)
+                for level in self.fn.catch_stack
+                for caught in level
+            ):
+                continue
+            covered = False
+            for index, (_, listed) in enumerate(self.fn.listed):
+                if any(self.covers(cls, raised) for cls in listed):
+                    self.fn.used_listed.add(index)
+                    covered = True
+            if not covered:
+                name = self.describe_class(raised)
+                self.error(
+                    f"`{self.fn.decl.name}` raises `{name}`, which isn't listed after `raises`",
+                    stmt.span,
+                    f"add `or raises {name}` to the return type; a function lists the errors it raises itself (D16.3)",
+                )
 
     # -- types ---------------------------------------------------------------
 
@@ -546,10 +866,24 @@ class _Resolver:
                     )
                 for arg in args:
                     self.check_type(arg)
-            case ast.FnType(params=params, ret=ret):
+            case ast.FnType(params=params, ret=ret, raises=raises):
+                names: set[str] = set()
                 for param in params:
+                    if param.name in names:
+                        self.error(
+                            f"parameter `{param.name}` is named twice", param.span
+                        )
+                    names.add(param.name)
                     self.check_type(param.type)
                 self.check_type(ret, return_position=True)
+                for error_type in raises:
+                    self.check_type(error_type)
+                    if not self.is_error_type(error_type):
+                        self.error(
+                            f"`{error_type.name}` isn't an error type",
+                            error_type.span,
+                            "(D16.4)",
+                        )
             case ast.UnionType(options=options):
                 for option in options:
                     self.check_type(option)
@@ -618,7 +952,10 @@ class _Resolver:
             return
         binding = self.module_scope.get(name)
         if binding is None:
-            self.error(f"unknown type `{name}`", span)
+            hint = None
+            if hasattr(python_builtins, name):
+                hint = f"`{name}` isn't a Geode builtin; write `use builtins.{name}` (D19.4)"
+            self.error(f"unknown type `{name}`", span, hint)
         elif binding.what not in (What.STRUCT, What.TYPE, What.IMPORT):
             self.error(f"`{name}` is a {binding.what.value}, not a type", span)
 
@@ -634,7 +971,19 @@ class _Resolver:
                 params.names[param.name] = Binding(
                     param.name, BindingKind.LOCAL, what, param.type, param.span, param
                 )
+        for error_type in decl.raises:
+            if self.is_error_type(error_type):
+                self.fn.listed.append(
+                    (error_type, self.error_classes_of_type(error_type) or [])
+                )
         self.block(decl.body, new_scope=True)
+        for index, (error_type, _) in enumerate(self.fn.listed):
+            if index not in self.fn.used_listed:
+                self.error(
+                    f"`{decl.name}` lists `{error_type.name}` after `raises`, but never raises it",
+                    error_type.span,
+                    "list only the errors the function's own `raise` statements raise (D16.3, D16.20)",
+                )
         self.fn = None
         self.check_function_flow(decl)
 
@@ -672,7 +1021,7 @@ class _Resolver:
             case ast.ExprStmt(expr=expr):
                 self.expression(expr)
                 if not isinstance(expr, ast.Call):
-                    hint = "only a call can be used as a statement (D4.22)"
+                    hint = "only a call can be used as a statement (D4.23)"
                     if isinstance(expr, ast.Compare) and expr.op is ast.CompareOp.EQ:
                         hint = "did you mean `=`? " + hint
                     self.error("this expression has no effect", expr.span, hint)
@@ -703,12 +1052,13 @@ class _Resolver:
                     self.error(
                         f"`{word}` outside a loop",
                         span,
-                        "`break` and `continue` work in `for` and `loop` (D4.21)",
+                        "`break` and `continue` work in `for` and `loop` (D4.22)",
                     )
             case ast.Return():
                 self.return_statement(stmt)
             case ast.Raise(value=value):
                 self.expression(value)
+                self.check_raise(stmt)
             case ast.Match():
                 self.match_statement(stmt)
             case ast.BlockStmt(block=block):
@@ -722,19 +1072,76 @@ class _Resolver:
                     )
                 else:
                     self.error(
-                        "functions are declared at module level, not inside a block (D5.17)",
+                        "functions are declared at module level, not inside a block (D5.27)",
                         span,
                     )
             case ast.StructDecl(name_span=span) | ast.TypeAlias(name_span=span):
                 word = "struct" if isinstance(stmt, ast.StructDecl) else "type"
                 self.error(
-                    f"`{word}` declarations are only allowed at module level (D5.17)",
+                    f"`{word}` declarations are only allowed at module level (D5.27)",
                     span,
                 )
-            case ast.Import(span=span):
-                self.error("`import` is only allowed at module level (D5.17)", span)
+            case ast.Use(span=span):
+                self.error(
+                    "`use` is only allowed at module level (D5.27, D18.23)", span
+                )
+            case ast.Try():
+                self.try_statement(stmt)
+            case ast.With():
+                self.with_statement(stmt)
             case _:
                 assert_never(stmt)
+
+    def try_statement(self, stmt: ast.Try) -> None:
+        clause_classes: list[list[ErrorClass]] = []
+        for clause in stmt.catches:
+            self.check_type(clause.type)
+            classes = self.error_classes_of_type(clause.type)
+            if classes is None or not all(self.is_error_class(c) for c in classes):
+                self.error(
+                    "a `catch` type must be an error type",
+                    clause.type.span,
+                    "an error type extends `Exception`; unions and aliases of error types work too (D16.8, D16.27)",
+                )
+                classes = []
+            clause_classes.append(classes)
+        if self.fn is not None:
+            self.fn.catch_stack.append(
+                [c for classes in clause_classes for c in classes]
+            )
+        self.block(stmt.body)
+        if self.fn is not None:
+            self.fn.catch_stack.pop()
+        for index, (clause, classes) in enumerate(
+            zip(stmt.catches, clause_classes, strict=True)
+        ):
+            earlier = [c for previous in clause_classes[:index] for c in previous]
+            if classes and all(
+                any(self.covers(e, c) for e in earlier) for c in classes
+            ):
+                self.warning(
+                    "this `catch` can never run",
+                    clause.type.span,
+                    "an earlier `catch` already catches this type or a base class of it (D16.12)",
+                )
+            self.push_scope()
+            if clause.name is not None:
+                self.declare(
+                    clause.name, What.CATCH, clause.type, clause.name_span, clause
+                )
+            self.block(clause.body, new_scope=False)
+            self.pop_scope()
+
+    def with_statement(self, stmt: ast.With) -> None:
+        self.push_scope()
+        for item in stmt.items:
+            self.expression(item.value)
+            self.check_type(item.type)
+            self.check_literal(item.value, item.type)
+            if item.name is not None:
+                self.declare(item.name, What.RESOURCE, item.type, item.name_span, item)
+        self.block(stmt.body, new_scope=False)
+        self.pop_scope()
 
     def let(self, stmt: ast.Let, module_level: bool) -> None:
         if stmt.value is not None:
@@ -746,7 +1153,7 @@ class _Resolver:
                 self.error(
                     f"const `{stmt.name}` needs a value",
                     stmt.span,
-                    "a const can never be assigned later (D6.15)",
+                    "a const can never be assigned later (D6.17)",
                 )
             elif not type_includes_nothing(stmt.type, self.aliases):
                 self.error(
@@ -782,14 +1189,14 @@ class _Resolver:
             self.error(
                 f"a function can't reassign the module-level variable `{target.name}`",
                 target.span,
-                "pass state in and return the new value, or mutate a shared object (D6.14)",
+                "pass state in and return the new value, or mutate a shared object (D6.16)",
             )
             return binding
         if not binding.assignable:
             hints = {
                 What.CONST: f"`{target.name}` is const (D13.3); declare it with `let` to reassign it",
                 What.LOOP_VARIABLE: "loop variables are const (D13.11)",
-                What.SELF: "`self` can't be reassigned (D5.13)",
+                What.SELF: "`self` can't be reassigned (D5.23)",
                 What.PATTERN: "pattern bindings can't be reassigned",
             }
             self.error(
@@ -838,7 +1245,7 @@ class _Resolver:
                 self.error(
                     f"function `{name}` returns `Nothing`, so it can't return a value",
                     stmt.value.span,
-                    "use a bare `return`, or change the return type (D5.14)",
+                    "use a bare `return`, or change the return type (D5.24)",
                 )
             self.check_literal(stmt.value, ret)
 
@@ -921,7 +1328,7 @@ class _Resolver:
             self.error(
                 f"`{name.name}` is used before its declaration",
                 name.span,
-                "module-level variables and imports must be declared before top-level code uses them (D5.17)",
+                "module-level variables and imports must be declared before top-level code uses them (D5.27)",
             )
         elif assigning:
             self.error(
@@ -929,20 +1336,48 @@ class _Resolver:
                 name.span,
                 f"declare it first: `let {name.name}: T = ...` (D13.1)",
             )
+        elif name.name in builtins.REPLACED_BUILTINS:
+            self.error(
+                f"`{name.name}` is not defined",
+                name.span,
+                builtins.REPLACED_BUILTINS[name.name],
+            )
+        elif name.name in builtins.DYNAMIC_BUILTINS:
+            self.error(
+                f"`{name.name}` is not defined",
+                name.span,
+                f"Geode leaves `{name.name}` out on purpose (D19.3)",
+            )
+        elif hasattr(python_builtins, name.name):
+            self.error(
+                f"`{name.name}` is not defined",
+                name.span,
+                f"`{name.name}` isn't a Geode builtin; write `use builtins.{name.name}` (D19.4, D19.9)",
+            )
         else:
             self.error(f"`{name.name}` is not defined", name.span)
 
     def expression(self, expr: ast.Expr) -> None:
-        for sub in walk_expr(expr):
+        subs = list(walk_expr(expr))
+        for sub in subs:
+            if isinstance(sub, ast.Name):
+                self.name(sub)
+        for sub in subs:
             match sub:
                 case ast.Name():
-                    self.name(sub)
+                    pass
                 case ast.TypeTest(type=type_):
-                    self.check_type(type_)
+                    self.type_test(type_)
+                case ast.Compare(
+                    op=ast.CompareOp.EQ | ast.CompareOp.NE, left=left, right=right
+                ):
+                    self.check_equality(left, right, sub.span)
                 case ast.Call(func=func, args=args):
-                    self.check_struct_call(func, args, "creating")
+                    self.check_struct_call(func, args, "creating", sub.span)
+                    self.check_function_call(func, args, partial=False)
                 case ast.Partial(func=func, args=args):
-                    self.check_struct_call(func, args, "a partial of")
+                    self.check_struct_call(func, args, "a partial of", sub.span)
+                    self.check_function_call(func, args, partial=True)
                     for arg in args:
                         for inner in walk_expr(arg.value):
                             if isinstance(inner, ast.Partial):
@@ -957,6 +1392,126 @@ class _Resolver:
                     )
                 case _:
                     pass
+
+    def type_test(self, type_: ast.TypeExpr) -> None:
+        if isinstance(type_, ast.NamedType) and len(type_.parts) == 1:
+            binding = self.lookup(type_.parts[0])
+            if binding is not None and binding.what not in (
+                What.STRUCT,
+                What.TYPE,
+                What.IMPORT,
+                What.BUILTIN,
+            ):
+                self.error(
+                    "`is` needs a type on the right",
+                    type_.span,
+                    f"`{type_.name}` is a {binding.what.value}; for identity, use `geode.std.same(a, {type_.name})` (D10.13, D10.14)",
+                )
+                return
+        self.check_type(type_)
+
+    def static_kind(self, expr: ast.Expr) -> str | None:
+        """The kind of a value for D10.15, if it is known before running (D10.32)."""
+        match expr:
+            case ast.IntLit() | ast.FloatLit():
+                return "number"
+            case ast.UnaryOp(
+                op=ast.UnaryOpKind.NEG, operand=ast.IntLit() | ast.FloatLit()
+            ):
+                return "number"
+            case ast.BoolLit():
+                return "bool"
+            case ast.StrLit():
+                return "str"
+            case ast.Name():
+                binding = self.names.get(expr)
+                if binding is None or binding.type is None:
+                    return None
+                type_ = self.resolve_alias(binding.type)
+                if isinstance(type_, ast.NamedType) and len(type_.parts) == 1:
+                    name = type_.parts[0]
+                    if name in ("int", "float"):
+                        return "number"
+                    if name in ("bool", "str"):
+                        return name
+                    if name in self.structs:
+                        return f"struct {name}"
+                if isinstance(type_, ast.GenericType) and type_.base.name in (
+                    "List",
+                    "Set",
+                    "Tuple",
+                    "Dict",
+                ):
+                    return type_.base.name
+                return None
+            case _:
+                return None
+
+    def check_equality(self, left: ast.Expr, right: ast.Expr, span: Span) -> None:
+        a, b = self.static_kind(left), self.static_kind(right)
+        if a is None or b is None or a == b:
+            return
+
+        def show(kind: str) -> str:
+            return (
+                f"`{kind.removeprefix('struct ')}`" if kind != "number" else "a number"
+            )
+
+        hint = "values of incompatible types never compare; convert one side, or write a comparison function (D10.15)"
+        if a.startswith("struct ") and b.startswith("struct "):
+            hint = "two different struct types don't compare, even a struct and its base (D15.19)"
+        self.error(f"can't compare {show(a)} with {show(b)}", span, hint)
+
+    def check_function_call(
+        self, func: ast.Expr, args: tuple[ast.Arg, ...], partial: bool
+    ) -> None:
+        """D5.32 and D6.13 for calls to module-level Geode functions."""
+        if not isinstance(func, ast.Name):
+            return
+        binding = self.names.get(func)
+        if (
+            binding is None
+            or binding.what is not What.FUNCTION
+            or not isinstance(binding.decl, ast.FnDecl)
+        ):
+            return
+        decl = binding.decl
+        params = list(decl.params)
+        positional = [arg for arg in args if arg.name is None]
+        capable = [p for p in params if p.kind is not ast.ParamKind.KEYWORD_ONLY]
+        if len(positional) > len(capable):
+            self.error(
+                f"`{decl.name}` takes {len(capable)} positional argument(s), but {len(positional)} were given",
+                positional[len(capable)].span,
+            )
+        given = {p.name for p in capable[: len(positional)]}
+        by_name = {p.name: p for p in params}
+        for arg in args:
+            if arg.name is None:
+                continue
+            param = by_name.get(arg.name)
+            if param is None:
+                self.error(
+                    f"`{decl.name}` has no parameter `{arg.name}`", arg.span, "(D6.13)"
+                )
+            elif param.kind is ast.ParamKind.POSITIONAL_ONLY:
+                self.error(
+                    f"parameter `{arg.name}` of `{decl.name}` is positional-only",
+                    arg.span,
+                    "pass it without its name (D5.11)",
+                )
+            elif arg.name in given:
+                self.error(f"`{decl.name}` got two values for `{arg.name}`", arg.span)
+            given.add(arg.name)
+        if not partial:
+            missing = [
+                p.name for p in params if p.default is None and p.name not in given
+            ]
+            if missing:
+                self.error(
+                    f"`{decl.name}` is missing the argument(s) {', '.join(f'`{m}`' for m in missing)}",
+                    func.span,
+                )
 
     def has_python_base(self, struct: ast.StructDecl) -> bool:
         """Whether a struct's chain of bases ends in a Python class."""
@@ -980,6 +1535,13 @@ class _Resolver:
         if binding is None:
             self.unknown_name(name)
             return
+        if binding.kind is BindingKind.BUILTIN and name.name == builtins.MISSING_NAME:
+            self.error(
+                "`MISSING` may only be used as a parameter default",
+                name.span,
+                "test for it with `x is Missing` (D5.14)",
+            )
+            return
         if (
             binding.kind is BindingKind.BUILTIN
             and name.name in builtins.TYPE_ONLY_NAMES
@@ -997,7 +1559,7 @@ class _Resolver:
         self.names[name] = binding
 
     def check_struct_call(
-        self, func: ast.Expr, args: tuple[ast.Arg, ...], action: str
+        self, func: ast.Expr, args: tuple[ast.Arg, ...], action: str, span: Span
     ) -> None:
         if not isinstance(func, ast.Name):
             return
@@ -1023,6 +1585,18 @@ class _Resolver:
                 if arg.name is not None and arg.name not in names:
                     self.error(
                         f"struct `{func.name}` has no field `{arg.name}`", arg.span
+                    )
+            if action == "creating" and not positional:
+                given = {arg.name for arg in args}
+                missing = [
+                    f.name
+                    for f in self.struct_fields(func.name)
+                    if f.default is None and f.name not in given
+                ]
+                if missing:
+                    self.error(
+                        f"creating `{func.name}` needs the field(s) {', '.join(f'`{m}`' for m in missing)}",
+                        span,
                     )
 
     # -- literals and warnings ------------------------------------------------
@@ -1185,6 +1759,12 @@ class _Resolver:
                 return any(arms_fall) or not self.match_exhaustive(stmt)
             case ast.BlockStmt(block=block):
                 return self.block_flow(block.stmts)
+            case ast.Try(body=body, catches=catches):
+                body_falls = self.block_flow(body.stmts)
+                catch_falls = [self.block_flow(clause.body.stmts) for clause in catches]
+                return body_falls or any(catch_falls)
+            case ast.With(body=body):
+                return self.block_flow(body.stmts)
             case ast.ExprStmt(expr=ast.Call(func=ast.Name() as func)):
                 binding = self.names.get(func)
                 if binding is None:
@@ -1207,7 +1787,7 @@ class _Resolver:
                 | ast.FnDecl()
                 | ast.StructDecl()
                 | ast.TypeAlias()
-                | ast.Import()
+                | ast.Use()
             ):
                 return True
             case _:
@@ -1243,8 +1823,13 @@ class _Resolver:
                 case ast.Match(arms=arms):
                     if any(self.has_break(arm.body.stmts) for arm in arms):
                         return True
-                case ast.BlockStmt(block=block):
+                case ast.BlockStmt(block=block) | ast.With(body=block):
                     if self.has_break(block.stmts):
+                        return True
+                case ast.Try(body=body, catches=catches):
+                    if self.has_break(body.stmts) or any(
+                        self.has_break(c.body.stmts) for c in catches
+                    ):
                         return True
                 case _:
                     pass
@@ -1298,7 +1883,16 @@ class _Resolver:
                     return {name}
                 if name in self.aliases and name not in seen:
                     return self.type_cases(self.aliases[name].type, seen | {name})
+                if (
+                    name in builtins.EXCEPTION_NAMES
+                    or self.error_class_of_name((name,)) is not None
+                ):
+                    return {name}
                 return None
+            case ast.NamedType(parts=parts) if (
+                self.error_class_of_name(parts) is not None
+            ):
+                return {".".join(parts)}
             case ast.UnionType(options=options):
                 result: set[str] = set()
                 for option in options:
