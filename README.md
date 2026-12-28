@@ -6,6 +6,8 @@ This branch contains a tree-walking interpreter written in Python. A compiler to
 
 > **Status:** experimental. The language is still being designed, and anything can change.
 
+> **Disclaimer:** the interpreter on this branch, including its tests and examples, is entirely AI-generated. It was built to check that the language design is complete enough, and it will be replaced at some point by an interpreter written by hand.
+
 ## A quick look
 
 ```rust
