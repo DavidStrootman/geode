@@ -22,7 +22,7 @@ struct Overdrawn extends Exception {
     missing: float
 }
 
-fn withdraw(account: Account, amount: float) -> Nothing {
+fn withdraw(account: Account, amount: float) -> Nothing or raises Overdrawn {
     if amount > account.balance {
         raise Overdrawn(missing=amount - account.balance)
     }
@@ -43,4 +43,8 @@ savings.balance = 50
 print(savings.balance)
 print(Savings.__annotations__)
 
-withdraw(savings, 80.0)
+try {
+    withdraw(savings, 80.0)
+} catch err: Overdrawn {
+    print("missing " + str(err.missing))
+}

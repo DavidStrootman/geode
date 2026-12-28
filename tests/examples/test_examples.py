@@ -12,9 +12,7 @@ EXAMPLES = ROOT / "examples"
 EXPECTED = Path(__file__).parent / "expected"
 
 # Programs that end with an error on purpose, and the start of that error.
-FAILING = {
-    "inheritance": "examples/inheritance.geo:27:9: error: Overdrawn(missing=30.0)"
-}
+FAILING: dict[str, str] = {}
 
 
 def run_geo(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:

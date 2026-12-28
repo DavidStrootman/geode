@@ -1,4 +1,4 @@
-"""Return-path analysis (D5.7, D5.9, D5.15, D5.16, D14.8) and unreachable code (D4.11)."""
+"""Return-path analysis (D5.7, D5.9, D5.25, D5.26, D14.8) and unreachable code (D4.11)."""
 
 import pytest
 
@@ -112,7 +112,7 @@ def test_other_exhaustive_matches(param, arms):
 
 
 def test_catch_all_with_assert_never():
-    # D5.15, D12.10
+    # D5.25, D12.10
     assert_clean(
         SHAPES
         + """
@@ -128,10 +128,10 @@ fn perimeter(shape: Shape) -> float {
 
 
 def test_call_to_noreturn_function_ends_path():
-    # D5.15
+    # D5.25
     assert_clean(
         """
-        fn fail(message: str) -> NoReturn {
+        fn fail(message: str) -> NoReturn or raises ValueError {
             raise ValueError(message)
         }
         fn pick(a: bool) -> int {
@@ -145,17 +145,17 @@ def test_call_to_noreturn_function_ends_path():
 def test_noreturn_function_is_exempt():
     # D5.7
     assert_clean(
-        "import sys\nfn fail(message: str) -> NoReturn {\n    print(message)\n    sys.exit(1)\n}"
+        "use sys\nfn fail(message: str) -> NoReturn {\n    print(message)\n    sys.exit(1)\n}"
     )
 
 
 def test_raise_ends_path():
-    # D18.1
-    assert_clean('fn f() -> int {\n    raise ValueError("x")\n}')
+    # D16.1
+    assert_clean('fn f() -> int or raises ValueError {\n    raise ValueError("x")\n}')
 
 
 def test_endless_loop_ends_path():
-    # D5.16
+    # D5.26
     assert_clean("fn f() -> int {\n    loop {\n        return 1\n    }\n}")
     assert errors("fn f() -> int {\n    loop {\n        break\n    }\n}")
 

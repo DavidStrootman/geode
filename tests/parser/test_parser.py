@@ -4,6 +4,7 @@ import dataclasses
 
 import pytest
 
+from geode.analysis.resolver import is_named
 from geode.parser import ast
 from tests.helpers import error, parse_module
 
@@ -66,7 +67,7 @@ def test_nodes_are_frozen():
     ],
 )
 def test_precedence(text, expected):
-    # D10.10
+    # D10.19
     def render(node: ast.Expr) -> str:
         match node:
             case ast.Name(name=name):
@@ -116,30 +117,10 @@ def test_one_line_blocks_and_semicolons():
 
 
 def test_else_if_chain():
-    # D4.19
+    # D4.20
     stmt = first("if a { x() } else if b { y() } else { z() }")
     assert isinstance(stmt, ast.If) and isinstance(stmt.orelse, ast.If)
     assert isinstance(stmt.orelse.orelse, ast.Block)
-
-
-def test_function_declaration_and_function_types():
-    # D5.3, D9.10
-    stmt = first(
-        "fn logged(func: fn(int) -> int, point: fn(x: float) -> Point) -> fn(int) -> int {\n    return func\n}"
-    )
-    assert isinstance(stmt, ast.FnDecl)
-    func_type = stmt.params[0].type
-    assert isinstance(func_type, ast.FnType) and func_type.params[0].name is None
-    point_type = stmt.params[1].type
-    assert isinstance(point_type, ast.FnType) and point_type.params[0].name == "x"
-    assert isinstance(stmt.ret, ast.FnType)
-
-
-def test_positional_after_named_in_function_type_is_an_error():
-    assert (
-        "positional parameters come before named ones"
-        in error("let f: fn(x: int, str) -> int = g").message
-    )
 
 
 def test_unions_in_types():
@@ -332,19 +313,8 @@ def test_struct_fields_one_per_line():
     assert "line break" in error("struct P {\n    x: float y: float\n}").message
 
 
-def test_type_alias_and_import():
-    # D15.7, D17.1
-    alias = first("type Shape = Circle or Rect")
-    assert isinstance(alias, ast.TypeAlias) and isinstance(alias.type, ast.UnionType)
-    imp = first("import geode.std.ops.bit_or as bool_mask")
-    assert isinstance(imp, ast.Import) and imp.path == ("geode", "std", "ops", "bit_or")
-    assert imp.bound_name == "bool_mask"
-    single = first("import geode.std.ops.any_of")
-    assert isinstance(single, ast.Import) and single.bound_name == "any_of"
-
-
 def test_type_test():
-    # D10.17
+    # D10.13
     test = expr("x is Nothing")
     assert isinstance(test, ast.TypeTest) and not test.negated
     negated = expr("x is not Nothing")
@@ -382,20 +352,20 @@ def test_raise():
     ],
 )
 def test_brace_on_next_line_is_an_error(text):
-    # D4.6, D4.16
+    # D4.6, D4.14
     diagnostic = error(text)
     assert "must be on the same line" in diagnostic.message
 
 
 def test_else_on_next_line_is_an_error():
-    # D4.15
+    # D4.14
     diagnostic = error("if a {\n    b()\n}\nelse {\n    c()\n}")
     assert diagnostic.message == "`else` must be on the same line as the `}` before it"
     assert diagnostic.span is not None and diagnostic.span.line == 4
 
 
 def test_line_starting_with_operator_is_an_error():
-    # D4.17
+    # D4.18
     diagnostic = error("let sum: int = a\n    + b")
     assert diagnostic.message == "a line can't start with `+`"
     assert (
@@ -410,7 +380,7 @@ def test_continuation_after_operator_works():
 
 
 def test_semicolon_inside_parentheses_is_an_error():
-    # D4.18
+    # D4.19
     assert "`;`" in error("f(a; b)").message
 
 
@@ -427,7 +397,7 @@ def test_assignment_inside_call_arguments():
 
 
 def test_keyword_argument_is_not_assignment():
-    # D10.19: `print(x = 5)` is a keyword argument.
+    # D6.12: `print(x = 5)` is a keyword argument.
     call = first("print(x = 5)")
     assert isinstance(call, ast.ExprStmt) and isinstance(call.expr, ast.Call)
     assert call.expr.args[0].name == "x"
@@ -474,7 +444,7 @@ def test_statements_are_not_values(text, word):
 
 def test_anonymous_function_is_an_error():
     # D5.4
-    diagnostic = error("let f: fn(int) -> int = fn(x: int) -> int { return x }")
+    diagnostic = error("let f: fn(x: int) -> int = fn(x: int) -> int { return x }")
     assert diagnostic.message == "anonymous functions aren't allowed (D5.4)"
 
 
@@ -493,14 +463,6 @@ def test_missing_types_are_errors(text, message):
     assert error(text).message == message
 
 
-def test_parameter_defaults_and_varargs_are_errors():
-    # D5.10, D5.12
-    assert (
-        "default values" in error("fn f(x: int = 1) -> int {\n    return x\n}").message
-    )
-    assert "*args" in error("fn f(*xs: int) -> int {\n    return 1\n}").message
-
-
 def test_comparison_chaining_is_an_error():
     # D10.11
     diagnostic = error("let ok: bool = a < b < c")
@@ -508,8 +470,8 @@ def test_comparison_chaining_is_an_error():
 
 
 def test_unary_plus_is_an_error():
-    # D10.13
-    assert error("let x: int = +1").message == "there's no unary `+` (D10.13)"
+    # D10.22
+    assert error("let x: int = +1").message == "there's no unary `+` (D10.22)"
 
 
 @pytest.mark.parametrize(
@@ -536,7 +498,7 @@ def test_while_is_not_a_keyword():
 
 
 def test_tuple_unpacking_in_for_is_an_error():
-    # D6.13
+    # D6.15
     assert (
         error("for k, v: int in d { }").message == "a `for` loop has one loop variable"
     )
@@ -561,3 +523,238 @@ def test_match_guards_are_not_supported():
         error("match x {\n    n if n > 1 => { a() }\n}").message
         == "expected `=>`, found `if`"
     )
+
+
+# -- functions, parameters and function types (D5.10 to D5.17) -------------
+
+
+def test_function_declaration_and_function_types():
+    # D5.3, D5.12
+    stmt = first(
+        "fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {\n    return func\n}"
+    )
+    assert isinstance(stmt, ast.FnDecl)
+    func_type = stmt.params[0].type
+    assert isinstance(func_type, ast.FnType) and func_type.params[0].name == "x"
+    assert isinstance(stmt.ret, ast.FnType)
+
+
+def test_unnamed_function_type_parameter_is_an_error():
+    # D5.12
+    diagnostic = error("let f: fn(str) -> Nothing = print")
+    assert diagnostic.message == "a function type names every parameter"
+    assert (
+        diagnostic.hint is not None and "fn(message: str) -> Nothing" in diagnostic.hint
+    )
+
+
+def test_parameter_markers_and_defaults():
+    # D5.10, D5.11
+    stmt = first(
+        "fn clamp(value: float, /, low: float, high: float = 1.0, *, strict: bool = False) -> float {\n    return value\n}"
+    )
+    assert isinstance(stmt, ast.FnDecl)
+    kinds = [(p.name, p.kind) for p in stmt.params]
+    assert kinds == [
+        ("value", ast.ParamKind.POSITIONAL_ONLY),
+        ("low", ast.ParamKind.NORMAL),
+        ("high", ast.ParamKind.NORMAL),
+        ("strict", ast.ParamKind.KEYWORD_ONLY),
+    ]
+    assert isinstance(stmt.params[2].default, ast.FloatLit)
+
+
+def test_function_type_markers_and_defaults():
+    # D5.11, D5.17
+    stmt = first("let f: fn(a: int, /, b: str = ..., *, c: bool = ...) -> Nothing = g")
+    assert isinstance(stmt, ast.Let) and isinstance(stmt.type, ast.FnType)
+    params = stmt.type.params
+    assert [(p.name, p.kind, p.has_default) for p in params] == [
+        ("a", ast.ParamKind.POSITIONAL_ONLY, False),
+        ("b", ast.ParamKind.NORMAL, True),
+        ("c", ast.ParamKind.KEYWORD_ONLY, True),
+    ]
+
+
+def test_default_in_function_type_must_be_ellipsis():
+    assert "`= ...`" in error("let f: fn(a: int = 1) -> int = g").message
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (
+            "fn f(*xs: int) -> int {\n    return 1\n}",
+            "`*args` and `**kwargs` aren't supported",
+        ),
+        (
+            "fn f(/, a: int) -> int {\n    return 1\n}",
+            "`/` must follow at least one parameter",
+        ),
+        (
+            "fn f(a: int, *) -> int {\n    return 1\n}",
+            "a `*` must be followed by at least one parameter",
+        ),
+        (
+            "fn f(a: int, *, *, b: int) -> int {\n    return 1\n}",
+            "`*` can appear only once",
+        ),
+    ],
+)
+def test_parameter_marker_errors(text, message):
+    assert error(text).message.startswith(message)
+
+
+def test_raises_in_return_types():
+    # D16.3 to D16.6
+    stmt = first(
+        "fn f(x: int) -> Config or Nothing or raises ParseError or OSError {\n    return\n}"
+    )
+    assert isinstance(stmt, ast.FnDecl)
+    assert isinstance(stmt.ret, ast.UnionType) and len(stmt.ret.options) == 2
+    assert [r.name for r in stmt.raises] == ["ParseError", "OSError"]
+    never = first(
+        "fn fail() -> NoReturn or raises RuntimeError {\n    raise RuntimeError()\n}"
+    )
+    assert isinstance(never, ast.FnDecl) and is_named(never.ret, "NoReturn")
+    typed = first("let f: fn() -> int or raises ParseError = g")
+    assert (
+        isinstance(typed, ast.Let)
+        and isinstance(typed.type, ast.FnType)
+        and len(typed.type.raises) == 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (
+            "let x: int or raises E = 1",
+            "`raises` is only allowed in return types and function types",
+        ),
+        ("fn f() -> raises E {\n    return\n}", "expected a type"),
+        (
+            "fn f() -> int or raises E or raises F {\n    return 1\n}",
+            "`raises` appears only once",
+        ),
+    ],
+)
+def test_raises_errors(text, message):
+    assert error(text).message.startswith(message)
+
+
+# -- use (D18) ---------------------------------------------------------------
+
+
+def test_use_paths_alias_and_groups():
+    # D18.1 to D18.5
+    single = first("use geode.std.ops.bit_or as bool_mask")
+    assert isinstance(single, ast.Use)
+    item = single.items[0]
+    assert (
+        item.path == ("geode", "std", "ops", "bit_or")
+        and item.bound_name == "bool_mask"
+    )
+    group = first("use geode.std.(\n    self,\n    ops as o,\n    func,\n)")
+    assert isinstance(group, ast.Use)
+    assert [(i.path, i.bound_name, i.module_only) for i in group.items] == [
+        (("geode", "std"), "std", True),
+        (("geode", "std", "ops"), "o", False),
+        (("geode", "std", "func"), "func", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("use a.*", "there are no glob imports"),
+        ("use a.()", "a `use` group needs at least one name"),
+        ("use a.(b.c)", "an item in a `use` group is a single name"),
+        ("import pandas", "`import` isn't used in Geode"),
+    ],
+)
+def test_use_errors(text, message):
+    assert error(text).message == message
+
+
+def test_import_hint():
+    # D18.8
+    assert (
+        error("import pandas").hint
+        == "write `use a.b.c`, which binds the last part `c` (D18.1, D18.8)"
+    )
+
+
+# -- try, catch and with (D16) ---------------------------------------------
+
+
+def test_try_with_catch_clauses():
+    # D16.7, D16.8, D16.10
+    stmt = first(
+        "try {\n    a()\n} catch err: ParseError {\n    b()\n} catch _: ValueError or TypeError {\n    c()\n}"
+    )
+    assert isinstance(stmt, ast.Try) and len(stmt.catches) == 2
+    assert stmt.catches[0].name == "err" and stmt.catches[1].name is None
+    assert isinstance(stmt.catches[1].type, ast.UnionType)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("try {\n    a()\n}", "a `try` needs at least one `catch`"),
+        (
+            "try {\n    a()\n}\ncatch e: ValueError {\n}",
+            "`catch` must be on the same line as the `}` before it",
+        ),
+        ("try {\n    a()\n} catch e {\n}", "a `catch` needs a binding with a type"),
+        (
+            "try {\n    a()\n} catch e: ValueError {\n} finally {\n}",
+            "`finally` isn't part of Geode",
+        ),
+        ("try {\n    a()\n}\nfinally {\n}", "`finally` isn't part of Geode"),
+        (
+            "let finally: int = 1",
+            "`finally` is a keyword and can't be used as a variable name",
+        ),
+    ],
+)
+def test_try_errors(text, message):
+    assert error(text).message == message
+
+
+def test_finally_hint_explains():
+    # D16.17
+    hint = error("try {\n    a()\n} catch e: ValueError {\n} finally {\n}").hint
+    assert hint is not None and "ExitStack" in hint and "with" in hint
+
+
+def test_with_resources():
+    # D16.15, D16.16
+    stmt = first(
+        'with src: TextIO = open(a), dst: TextIO = open(b, "w") {\n    dst.write(src.read())\n}'
+    )
+    assert isinstance(stmt, ast.With) and [i.name for i in stmt.items] == ["src", "dst"]
+    multi = first(
+        "with (\n    conn: Connection = connect(p),\n    _: Lock = lock,\n) {\n    a()\n}"
+    )
+    assert isinstance(multi, ast.With) and [i.name for i in multi.items] == [
+        "conn",
+        None,
+    ]
+
+
+def test_with_needs_typed_binding():
+    assert error("with f = open(p) {\n}").message == "`f` needs a type"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "with f: T = g()\n{\n}",
+        "try\n{\n    a()\n} catch e: E {\n}",
+        "match x {\n    _ =>\n    { a() }\n}",
+    ],
+)
+def test_brace_on_next_line_for_new_blocks(text):
+    # D4.14
+    assert "must be on the same line" in error(text).message

@@ -8,7 +8,7 @@ import pytest
 
 import geode
 from geode import CompileError, GeodeWarning
-from geode.importer import GeodeFinder
+from geode.importer import GeodeFinder, GeodeImportError
 from tests.helpers import dedent, run
 
 
@@ -28,7 +28,7 @@ def write(directory, name: str, text: str) -> None:
 
 
 def test_import_geode_installs_the_hook():
-    # D17.4
+    # D18.18
     assert any(isinstance(finder, GeodeFinder) for finder in sys.meta_path)
     geode.install_import_hook()
     assert sum(isinstance(finder, GeodeFinder) for finder in sys.meta_path) == 1
@@ -65,8 +65,8 @@ def test_geode_imports_python_and_geode(project):
         project,
         "main_geo.geo",
         """
-        import helper_py
-        import helper_geo.triple
+        use helper_py
+        use helper_geo.triple
         fn both(x: int) -> int {
             return triple(helper_py.double(x))
         }
@@ -75,11 +75,47 @@ def test_geode_imports_python_and_geode(project):
     assert importlib.import_module("main_geo").both(2) == 12
 
 
-def test_geo_file_wins_over_py_file(project):
-    # D17.2
+def test_geo_and_py_with_same_name_is_an_error(project):
+    # D18.13: from Python's `import` and from Geode's `use` alike.
     write(project, "same_name.py", "WHO = 'python'\n")
     write(project, "same_name.geo", 'let WHO: str = "geode"\n')
-    assert importlib.import_module("same_name").WHO == "geode"
+    with pytest.raises(GeodeImportError, match=r"D18\.13"):
+        importlib.import_module("same_name")
+    with pytest.raises(geode.GeodeRuntimeError, match=r"D18\.13"):
+        run("use same_name")
+
+
+def test_sys_path_order_decides(project, tmp_path_factory):
+    # D18.12: the first location on sys.path wins, whatever the file type.
+    later = tmp_path_factory.mktemp("later")
+    sys.path.append(str(later))
+    try:
+        write(project, "ordered_mod.py", "WHO = 'python'\n")
+        write(later, "ordered_mod.geo", 'let WHO: str = "geode"\n')
+        assert importlib.import_module("ordered_mod").WHO == "python"
+        write(project, "ordered_geo.geo", 'let WHO: str = "geode"\n')
+        write(later, "ordered_geo.py", "WHO = 'python'\n")
+        assert importlib.import_module("ordered_geo").WHO == "geode"
+    finally:
+        sys.path.remove(str(later))
+
+
+def test_stdlib_name_is_an_error(project):
+    # D18.14: a top-level `json.geo` is an error; inside a package it's fine.
+    write(project, "json.geo", "let X: int = 1\n")
+    with pytest.raises(GeodeImportError, match=r"D18\.14"):
+        GeodeFinder().find_spec("json", None)
+    package = project / "myapp_geo"
+    package.mkdir()
+    write(package, "json.geo", "let X: int = 2\n")
+    assert importlib.import_module("myapp_geo.json").X == 2
+
+
+def test_geode_namespace_cannot_be_shadowed(project):
+    # D18.11
+    write(project, "geode.geo", "let X: int = 1\n")
+    assert GeodeFinder().find_spec("geode", None) is None
+    assert GeodeFinder().find_spec("geode.std", None) is None
 
 
 def test_geode_modules_in_packages(project):
@@ -87,7 +123,7 @@ def test_geode_modules_in_packages(project):
     package.mkdir()
     write(package, "inner.geo", "let VALUE: int = 7\n")
     assert importlib.import_module("pkg_geo.inner").VALUE == 7
-    assert run("import pkg_geo.inner.VALUE\nprint(VALUE)") == "7\n"
+    assert run("use pkg_geo.inner.VALUE\nprint(VALUE)") == "7\n"
 
 
 def test_errors_in_imported_module(project):
@@ -122,7 +158,7 @@ def test_python_calls_geode_with_partial_and_callback(project):
         fn filter_above(threshold: int, xs: List[int]) -> List[int] {
             return list(filter(above|threshold|, xs))
         }
-        fn apply(f: fn(int) -> int, x: int) -> int {
+        fn apply(f: fn(x: int) -> int, x: int) -> int {
             return f(x)
         }
         """,

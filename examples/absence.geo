@@ -1,6 +1,6 @@
 // Absence: `Nothing`, bare `return` and `is Nothing` (D12).
 
-import geode.std.nothing.or_else
+use geode.std.nothing.or_else
 
 struct User {
     name: str

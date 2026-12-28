@@ -58,7 +58,7 @@ def test_positional_creation_is_a_runtime_error_too():
 def test_missing_and_unknown_fields():
     assert (
         "needs the field(s) `x`"
-        in runtime_error(POINT + "let p: Point = Point()").message
+        in runtime_error(POINT + "let make: Any = Point\nlet p: Any = make()").message
     )
     assert (
         "struct `Point` has no field `z`"
@@ -89,7 +89,7 @@ def test_strictness_details():
         in runtime_error(POINT + "let p: Point = Point(x=True)").message
     )
     assert run(POINT + "let p: Point = Point(x=1)\nprint(p.x)") == "1\n"
-    program = 'struct Bag {\n    counts: Dict[str, int]\n}\nimport json\nlet b: Bag = Bag(counts=json.loads("{\\"a\\": 1.5}"))'
+    program = 'struct Bag {\n    counts: Dict[str, int]\n}\nuse json\nlet b: Bag = Bag(counts=json.loads("{\\"a\\": 1.5}"))'
     assert "the value for 'a'" in runtime_error(program).message
 
 
@@ -105,7 +105,7 @@ def test_strictness_applies_to_python_callers():
 
 def test_absent_field_needs_nothing():
     error = runtime_error(
-        "import geode.std.nothing.none\nstruct U {\n    email: str\n}\nlet u: U = U(email=none)"
+        "use geode.std.nothing.none\nstruct U {\n    email: str\n}\nlet u: U = U(email=none)"
     )
     assert (
         error.message
@@ -223,6 +223,7 @@ def test_struct_extending_python_class():
     # D15.9: a struct may extend a Python class, such as an exception.
     m = module(
         """
+        use builtins.LookupError
         struct NotFound extends LookupError {
             key: str
         }
@@ -233,14 +234,14 @@ def test_struct_extending_python_class():
     assert m.caught and isinstance(m.e, LookupError) and m.e.key == "k"
     with pytest.raises(LookupError):
         module(
-            'struct NotFound extends LookupError {\n    key: str\n}\nraise NotFound(key="k")'
+            'use builtins.LookupError\nstruct NotFound extends LookupError {\n    key: str\n}\nraise NotFound(key="k")'
         )
 
 
 def test_struct_extending_imported_python_class():
     m = module(
         """
-        import collections.UserDict
+        use collections.UserDict
         struct Registry extends UserDict {
             owner: str
         }

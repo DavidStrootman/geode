@@ -1,11 +1,13 @@
-// Python modules are imported directly (D3.1, D17.1).
+// Python modules are imported directly (D3.1, D18.1).
 
-import math
-import json
-import collections.Counter
-import geode.std.ops.bit_or
-import geode.std.ops.any_of
-import geode.std.ops.floor_div
+use math
+use json
+use collections.Counter
+use geode.std.ops.(
+    bit_or,
+    any_of,
+    floor_div
+)
 
 print(math.sqrt(16.0))
 print(json.dumps(["b": 2, "a": 1]))

@@ -1,4 +1,4 @@
-"""The `geo` command (D1.3, D17.6) and how it reports problems (D11.4, D18.4)."""
+"""The `geo` command (D1.3, D18.20) and how it reports problems (D11.4, D16.23)."""
 
 import shutil
 import subprocess
@@ -29,7 +29,7 @@ def test_geo_script_is_installed():
 
 
 def test_arguments_reach_sys_argv(tmp_path):
-    path = program(tmp_path, "import sys\nprint(sys.argv[1:])")
+    path = program(tmp_path, "use sys\nprint(sys.argv[1:])")
     assert run_geo(path, "a", "--b").stdout == "['a', '--b']\n"
 
 
@@ -95,5 +95,5 @@ def test_missing_file():
 
 def test_program_directory_is_on_sys_path(tmp_path):
     program(tmp_path, "let VALUE: int = 42", name="sibling.geo")
-    path = program(tmp_path, "import sibling\nprint(sibling.VALUE)")
+    path = program(tmp_path, "use sibling\nprint(sibling.VALUE)")
     assert run_geo(path, cwd=tmp_path.parent).stdout == "42\n"

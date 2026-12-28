@@ -145,16 +145,16 @@ def test_nested_function_is_an_error():
             "if True { type T = int }",
             "`type` declarations are only allowed at module level",
         ),
-        ("if True { import math }", "`import` is only allowed at module level"),
+        ("if True { use math }", "`use` is only allowed at module level"),
     ],
 )
 def test_declarations_only_at_module_level(text, message):
-    # D5.17
+    # D5.27
     assert error(text).message.startswith(message)
 
 
 def test_hoisting_of_functions_and_structs():
-    # D5.17
+    # D5.27
     assert_clean(
         """
         print(later(1))
@@ -183,14 +183,14 @@ def test_undefined_name():
 
 
 def test_assignment_to_undeclared_name():
-    # D6.12
+    # D6.14
     diagnostic = error("x = 1")
     assert diagnostic.message == "`x` isn't declared"
     assert diagnostic.hint is not None and "let x" in diagnostic.hint
 
 
 def test_function_cannot_reassign_module_variable():
-    # D6.14
+    # D6.16
     diagnostic = error(
         "let total: int = 0\nfn add() -> Nothing {\n    total += 1\n    return\n}"
     )
@@ -218,7 +218,7 @@ def test_cannot_assign_to_function_or_self():
 
 
 def test_const_needs_a_value():
-    # D6.15
+    # D6.17
     assert error("const x: int or Nothing").message == "const `x` needs a value"
 
 
@@ -231,7 +231,7 @@ def test_declaration_without_value_needs_nothing():
 
 
 def test_nothing_is_not_a_value():
-    # D12.1, D19.3
+    # D12.1, D19.8
     diagnostic = error("let x: str or Nothing = Nothing")
     assert diagnostic.message == "`Nothing` is a type, not a value"
     assert error("let x: Any = List").message == "`List` is a type, not a value"
@@ -246,7 +246,7 @@ def test_there_is_no_none_literal():
 def test_lowercase_true_hint():
     assert (
         error("let x: bool = true").hint
-        == "booleans are written `True` and `False` (D16.1)"
+        == "booleans are written `True` and `False` (D17.1)"
     )
 
 
@@ -283,7 +283,7 @@ def test_type_checks_in_annotations():
 
 def test_imported_types_are_accepted():
     assert_clean(
-        "import pathlib\nlet p: pathlib.Path = pathlib.Path('.')".replace("'", '"')
+        "use pathlib\nlet p: pathlib.Path = pathlib.Path('.')".replace("'", '"')
     )
 
 
@@ -307,14 +307,17 @@ def test_struct_partial_positional_is_error():
 
 
 def test_struct_unknown_field():
-    assert (
-        error("struct P {\n    x: float\n}\nlet p: P = P(z=1.0)").message
-        == "struct `P` has no field `z`"
-    )
+    messages = {
+        d.message for d in errors("struct P {\n    x: float\n}\nlet p: P = P(z=1.0)")
+    }
+    assert messages == {
+        "struct `P` has no field `z`",
+        "creating `P` needs the field(s) `x`",
+    }
 
 
 def test_self_rules():
-    # D15.4, D5.13
+    # D15.4, D5.23
     assert (
         error("fn f(self) -> Nothing {\n    return\n}").message
         == "`self` is only allowed as the first parameter of a method"
@@ -348,7 +351,7 @@ def test_bare_struct_name_in_pattern_is_an_error():
 
 
 def test_break_outside_loop():
-    # D4.21
+    # D4.22
     assert error("break").message == "`break` outside a loop"
     assert (
         error("fn f() -> Nothing {\n    continue\n}").message
@@ -361,14 +364,14 @@ def test_return_outside_function():
 
 
 def test_only_calls_are_statements():
-    # D4.22
+    # D4.23
     diagnostic = error("let x: int = 1\nx + 1")
     assert diagnostic.message == "this expression has no effect"
     assert error("let x: int = 1\nx == 2").hint is not None
 
 
 def test_return_checked_against_return_type():
-    # D5.14
+    # D5.24
     assert (
         "can't return a value" in error("fn f() -> Nothing {\n    return 1\n}").message
     )
@@ -421,7 +424,7 @@ def test_super_only_in_methods():
 
 
 def test_bare_block_has_its_own_scope():
-    # D4.20
+    # D4.21
     assert_clean(
         "{\n    let x: int = 1\n    print(x)\n}\n{\n    let x: int = 2\n    print(x)\n}"
     )
@@ -441,4 +444,21 @@ def test_left_out_builtins():
     # D19.1
     for name in ("isinstance", "getattr", "eval", "globals"):
         assert error(f"print({name})").message == f"`{name}` is not defined"
-    assert_clean("print(len([1]), sorted([2, 1]), divmod(7, 2), hex(255))")
+    assert_clean("print(len([1]), sorted([2, 1]), abs(-1), round(2.5), repr(1))")
+    # D19.3, D19.4, D19.9: other Python builtins come through `use builtins.x`.
+    assert (
+        error("print(hex(255))").hint
+        == "`hex` isn't a Geode builtin; write `use builtins.hex` (D19.4, D19.9)"
+    )
+    assert (
+        error("print(isinstance(1, int))").hint
+        == "use a type test: `x is Circle` (D10.13)"
+    )
+    assert (
+        error("print(id(1))").hint
+        == "for identity, use `geode.std.same(a, b)` (D10.14)"
+    )
+    assert error("print(pow(2, 3))").hint == "use the `**` operator (D19.3)"
+    assert error("print(eval)").hint == "Geode leaves `eval` out on purpose (D19.3)"
+    assert error("raise LookupError()").hint is not None
+    assert_clean("use builtins.(hex, LookupError)\nprint(hex(255))")

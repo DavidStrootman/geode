@@ -5,7 +5,7 @@ import functools
 import pytest
 
 from geode import GeodeRuntimeError, GeodeTypeError, run_source
-from tests.helpers import dedent, run, run_lines
+from tests.helpers import dedent, errors, run, run_lines
 
 
 def module(text: str):
@@ -64,9 +64,9 @@ def test_comparisons_and_membership():
 
 
 def test_logic_short_circuits_and_needs_bool():
-    # D10.14
+    # D10.12
     assert run_lines(
-        "fn boom() -> bool {\n    raise ValueError()\n}\nprint(False and boom())\nprint(True or boom())\nprint(not False)"
+        "fn boom() -> bool or raises ValueError {\n    raise ValueError()\n}\nprint(False and boom())\nprint(True or boom())\nprint(not False)"
     ) == [
         "False",
         "True",
@@ -77,7 +77,7 @@ def test_logic_short_circuits_and_needs_bool():
 
 
 def test_if_condition_must_be_bool():
-    # D10.15
+    # D10.12
     error = runtime_error("let xs: List[int] = []\nif xs { print(1) }")
     assert (
         error.message
@@ -143,7 +143,7 @@ def test_literals_reach_arguments_returns_and_fields():
         let o: Tuple[int, int] = origin()
         let b: Bag = Bag(items=[1, 1])
         let c: Bag = Bag()
-        let counter: fn(Set[str]) -> int = count
+        let counter: fn(words: Set[str]) -> int = count
         let bound: fn() -> int = count|["x", "x"]|
         let via_partial: int = bound()
         b.items = [5, 5]
@@ -173,7 +173,7 @@ def test_ambiguous_union_literal_is_an_error():
 def test_python_calls_get_lists():
     # D3.4
     m = module(
-        "import json\nlet text: str = json.dumps([1, 2])\nlet back: Any = json.loads(text)"
+        "use json\nlet text: str = json.dumps([1, 2])\nlet back: Any = json.loads(text)"
     )
     assert m.text == "[1, 2]" and type(m.back) is list
 
@@ -205,11 +205,11 @@ def test_type_checks_on_bindings():
 def test_deep_collection_checks():
     # D8.13
     error = runtime_error(
-        'import json\nlet xs: List[int] = json.loads("[1, 2, \\"three\\"]")'
+        'use json\nlet xs: List[int] = json.loads("[1, 2, \\"three\\"]")'
     )
     assert "element 2 is a `str` ('three'), not `int`" in error.message
     error = runtime_error(
-        'import json\nlet d: Dict[str, int] = json.loads("{\\"a\\": \\"x\\"}")'
+        'use json\nlet d: Dict[str, int] = json.loads("{\\"a\\": \\"x\\"}")'
     )
     assert "the value for 'a'" in error.message
 
@@ -223,7 +223,7 @@ def test_bool_int_float_rules():
 
 def test_any_excludes_absence():
     # D8.11
-    import_none = "import geode.std.nothing.none\n"
+    import_none = "use geode.std.nothing.none\n"
     assert "absence" in runtime_error(import_none + "let x: Any = none").message
     assert (
         run(import_none + "let x: Any or Nothing = none\nprint(x is Nothing)")
@@ -258,7 +258,7 @@ def test_bare_return_returns_absence():
 
 
 def test_type_tests():
-    # D10.17
+    # D10.13
     program = """
     let x: int or str = 1
     print(x is int)
@@ -287,7 +287,7 @@ def test_for_checks_each_element():
 
 
 def test_for_loop_and_break_continue():
-    # D5.8, D4.21
+    # D5.8, D4.22
     program = """
     for i: int in range(10) {
         if i == 1 { continue }
@@ -354,20 +354,20 @@ def test_noreturn_function_that_returns_is_an_error():
 
 
 def test_assert_never():
-    # D19.2
+    # D19.1
     error = runtime_error("assert_never(1)")
     assert error.message == "assert_never() was reached with the value 1"
 
 
 def test_raise():
-    # D18.1
+    # D16.1
     with pytest.raises(ValueError, match="bad"):
         module('raise ValueError("bad")')
     assert "`raise` needs an exception" in runtime_error("raise 1").message
 
 
 def test_python_exceptions_propagate():
-    # D18.2
+    # D16.7
     with pytest.raises(ZeroDivisionError):
         module("print(1 / 0)")
 
@@ -441,12 +441,17 @@ def test_keyword_arguments_to_geode_functions():
         run("fn f(a: int, b: int) -> int {\n    return a - b\n}\nprint(f(b=1, a=3))")
         == "2\n"
     )
-    assert (
-        "has no parameter `c`"
-        in runtime_error(
-            "fn f(a: int) -> int {\n    return a\n}\nprint(f(c=1))"
-        ).message
+    # D6.13: a keyword the function doesn't take is reported before running...
+    found = {
+        d.message
+        for d in errors("fn f(a: int) -> int {\n    return a\n}\nprint(f(a=1, c=1))")
+    }
+    assert "`f` has no parameter `c`" in found
+    # ...and when the call can't be seen before running, when it runs.
+    error = runtime_error(
+        "fn f(a: int) -> int {\n    return a\n}\nlet g: Any = f\nprint(g(c=1))"
     )
+    assert error.message == "`f` has no parameter `c`"
 
 
 def test_recursion():
@@ -476,11 +481,11 @@ def test_module_variable_read_before_initialization():
 
 
 def test_python_imports():
-    # D3.1, D17.1
+    # D3.1, D18.1
     program = """
-    import math
-    import os.path
-    import collections.Counter as C
+    use math
+    use os.path
+    use collections.Counter as C
     print(math.floor(2.5))
     print(path.join("a", "b"))
     print(C("aab")["a"])
@@ -490,12 +495,12 @@ def test_python_imports():
 
 def test_import_errors():
     assert (
-        runtime_error("import no_such_module_xyz").message
+        runtime_error("use no_such_module_xyz").message
         == "no module named `no_such_module_xyz`"
     )
     assert (
-        runtime_error("import math.nope").message
-        == "module `math` has no module or name `nope`"
+        runtime_error("use math.nope").message
+        == "module `math` has no name or submodule `nope`"
     )
 
 

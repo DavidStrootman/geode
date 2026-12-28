@@ -1,7 +1,6 @@
 // Partials instead of closures (D5.4, D5.5, D9).
 
-import geode.std.ops.mul
-import geode.std.ops.attrgetter
+use geode.std.ops.(mul, attrgetter)
 
 fn log(level: str, message: str) -> Nothing {
     print("[" + level + "] " + message)
@@ -13,7 +12,7 @@ fn above(threshold: int, x: int) -> bool {
 }
 
 // A partial has a function type (D9.9).
-let warn: fn(str) -> Nothing = log|"warn"|
+let warn: fn(message: str) -> Nothing = log|"warn"|
 warn("disk almost full")
 
 let report: fn() -> Nothing = log|"info", "done"|
@@ -33,13 +32,13 @@ for callback: fn() -> Nothing in callbacks {
     callback()
 }
 
-// Keyword partials of a struct; named parameters are keywords (D9.7, D9.10).
+// Keyword partials of a struct; a struct takes keyword-only arguments (D9.7, D5.11, D5.12).
 struct Point {
     x: float
     y: float
 }
 
-let on_x_axis: fn(x: float) -> Point = Point|y=0.0|
+let on_x_axis: fn(*, x: float) -> Point = Point|y=0.0|
 print(on_x_axis(x=2.0))
 
 struct Person {

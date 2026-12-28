@@ -87,9 +87,9 @@ def test_bad_numbers(text, message):
 
 
 def test_strings_and_escapes():
-    token = tokens(r'"a\n\t\\\"\x41\u{1F600}\0"')[0]
+    token = tokens(r'"a\n\t\r\\\"\u{1F600}\0"')[0]
     assert token.kind is K.STRING
-    assert token.value == 'a\n\t\\"A\U0001f600\0'
+    assert token.value == 'a\n\t\r\\"\U0001f600\0'
 
 
 @pytest.mark.parametrize(
@@ -98,7 +98,8 @@ def test_strings_and_escapes():
         (r'"\d"', "unknown escape `\\d`"),
         ('"abc', "unterminated string"),
         ('"ab\nc"', "unterminated string"),
-        (r'"\x4"', "`\\x` needs two hex digits"),
+        (r'"\x41"', "unknown escape `\\x`"),
+        (r'"\a"', "unknown escape `\\a`"),
         (r'"\u{}"', "`\\u` needs 1 to 6 hex digits"),
         ("'a'", "strings use double quotes"),
     ],
@@ -141,7 +142,7 @@ def test_no_terminator_after_other_tokens(line):
 
 
 def test_terminator_at_end_of_file():
-    # D4.14
+    # D4.15
     assert kinds("x") == [K.IDENT, K.TERMINATOR, K.EOF]
     assert kinds("x +") == [K.IDENT, K.PLUS, K.EOF]
 

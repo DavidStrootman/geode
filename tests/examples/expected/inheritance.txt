@@ -3,3 +3,4 @@ True
 70.0
 50
 {'rate': <class 'float'>}
+missing 30.0

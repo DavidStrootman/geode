@@ -1,0 +1,8 @@
+42
+bad age: forty
+0
+age 7
+not a number: seven
+failed: x
+caught again: x
+first line / second line

@@ -2,7 +2,7 @@
 
 import pytest
 
-from geode import GeodeRuntimeError
+from geode import GeodeRuntimeError, std
 from geode.std import func, nothing, ops
 from tests.helpers import run, run_lines
 
@@ -28,7 +28,9 @@ def test_helpers():
     assert ops.attrgetter("real")(3) == 3
     assert ops.itemgetter(1)([1, 2]) == 2
     assert ops.mul(2, 3) == 6
-    assert ops.same([], []) is False
+    assert std.same([], []) is False
+    shared: list[int] = []
+    assert std.same(shared, shared)
     assert func.compose(str, abs)(-3) == "3"
     assert func.reduce(ops.add, [1, 2, 3]) == 6
     assert func.identity(5) == 5
@@ -47,10 +49,10 @@ def test_nothing_helpers():
 def test_std_from_geode():
     # D10.3: `import geode.std.ops.bit_or as bool_mask`.
     program = """
-    import geode.std.ops.bit_or as bool_mask
-    import geode.std.ops.any_of
-    import geode.std.ops
-    import geode.std.nothing.none
+    use geode.std.ops.bit_or as bool_mask
+    use geode.std.ops.any_of
+    use geode.std.ops
+    use geode.std.nothing.none
     print(bool_mask(1, 2))
     print(any_of(1, 2, 4))
     print(ops.mul(3, 4))
@@ -62,7 +64,7 @@ def test_std_from_geode():
 def test_boolean_mask_with_stdlib():
     # D10.2: the pattern of a pandas mask, shown with Python lists and sets.
     program = """
-    import geode.std.ops.any_of
+    use geode.std.ops.any_of
     let old: Set[str] = ["ada", "grace"]
     let young: Set[str] = ["linus"]
     let city: Set[str] = ["ada"]
