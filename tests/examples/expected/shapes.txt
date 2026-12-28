@@ -1,0 +1,8 @@
+circle with radius 1.0: 3.14
+rectangle 2.0 by 3.0: 6.0
+the 2 by 2 square: 4.0
+total area: 13.14
+False
+True
+True
+Rect(w=1.0, h=1.0)

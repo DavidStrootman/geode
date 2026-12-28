@@ -9,6 +9,7 @@ import sys
 from geode.diagnostics import CompileError, Diagnostic, GeodeRuntimeError
 from geode.importer import install
 from geode.interpreter import geode_trace
+from geode.interpreter.runtime import struct_info
 from geode.runner import compile_source, print_warning, run_file
 from geode.source import Source
 
@@ -20,7 +21,12 @@ def format_runtime_error(exc: BaseException) -> str:
     if isinstance(exc, GeodeRuntimeError):
         lines.append(exc.diagnostic.format())
     else:
-        message = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        if str(exc):
+            message = f"{type(exc).__name__}: {exc}"
+        elif struct_info(type(exc)) is not None:
+            message = repr(exc)
+        else:
+            message = type(exc).__name__
         span = trace[0].span if trace else None
         lines.append(Diagnostic.error(message, span).format())
     if trace:

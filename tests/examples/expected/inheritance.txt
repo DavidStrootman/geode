@@ -1,0 +1,5 @@
+ada: 100.0 at 2.0%
+True
+70.0
+50
+{'rate': <class 'float'>}

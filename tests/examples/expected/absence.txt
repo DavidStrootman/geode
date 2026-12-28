@@ -1,0 +1,8 @@
+ada: ada@example.com
+linus: no email
+grace: not found
+True
+True
+2
+1
+3

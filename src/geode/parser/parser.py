@@ -612,6 +612,12 @@ class Parser:
     def type_expr(self) -> ast.TypeExpr:
         """A type; `or` makes a union (D8.4)."""
         first = self.type_primary()
+        if self.at(K.PIPE):
+            raise self.error(
+                "`|` isn't used in types",
+                self.tok.span,
+                "write a union with `or`: `int or str` (D8.4)",
+            )
         if not self.at(K.OR):
             return first
         options = [first]

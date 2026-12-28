@@ -1,0 +1,3 @@
+10.0
+Vector(x=7.0, y=9.0)
+{'x': <class 'float'>, 'y': <class 'float'>}
