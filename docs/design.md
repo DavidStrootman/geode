@@ -58,6 +58,15 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D4.11 | Code after a `return` in the same block gives an unreachable-code warning. This catches `return` on its own line followed by the intended value on the next line, which returns absence (D12.9). | decided |
 | D4.12 | Block comments use `/* ... */`, in addition to `//`. | decided |
 | D4.13 | Block comments nest, as in Rust, so code that already contains a block comment can be commented out. If the file ends inside a block comment, the lexer reports an error that points at the `/*` that was never closed, including a nested one (for example the `/*` in a path like `src/*.geo`). | decided |
+| D4.14 | The lexer also inserts a terminator at the end of the file when the last token qualifies (D4.5), and `True` and `False` count as literals for D4.5. So the last statement needs no trailing newline. | assumed |
+| D4.15 | `else` must be on the same line as the `}` before it: `} else {`. On the next line it's an error with that hint, because D4.5 ends the line after `}`, as in Go. | assumed |
+| D4.16 | Every block's `{` must be on the same line as the token before it, whatever that token is (`loop`, `else`, `match x`, `struct Point`). D4.5 alone doesn't catch `loop` or `else` followed by a line break, because those keywords end no statement. One rule for all blocks. | assumed |
+| D4.17 | A line that starts with a binary operator or `.` is an error with a hint to end the previous line with the operator instead (D4.6). | assumed |
+| D4.18 | `;` inside `( )`, `[ ]` or a partial is a syntax error, since statements can't appear there. | assumed |
+| D4.19 | An `if` chain is written `else if cond { ... }`; there's no `elif` (it gives an error with a hint). One spelling, as in the examples. | assumed |
+| D4.20 | A bare block `{ ... }` is a statement with its own scope (D5.2). | assumed |
+| D4.21 | `break` and `continue` apply to the innermost `for` or `loop`; there are no labels. Outside a loop they're an error. A `break` inside a `match` inside a loop leaves the loop, because `match` isn't a loop. | assumed |
+| D4.22 | Only a call can be used as an expression statement: `x + 1` on its own line is an error ("this expression has no effect"). Strict, and it catches an expression broken across lines the wrong way. | assumed |
 
 ## 5. Functions and returns
 
@@ -72,6 +81,14 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D5.7 | Every path through a function ends in an explicit `return`, including in a function with return type `Nothing`, which uses a bare `return`. The `return` doesn't have to be the last statement: an `if`/`else` or a `match` whose branches all return also counts. Because a function can return early, this keeps every exit visible. A function that can reach its end without returning is an error. `NoReturn` functions are the exception: they never end normally (D12.11). | decided |
 | D5.8 | There are two loops: `for` over an iterable and `loop` for an endless loop that ends with `break`. There's no `while`. A `for` loop runs once per element, and only `loop` signals an open-ended number of passes, which makes loop lengths easier to reason about. | decided |
 | D5.9 | Checking D5.7 needs a flow analysis: `if` without `else` doesn't cover every path, a `match` covers every path only when it is exhaustive, and a call to a `NoReturn` function ends its path. | decided |
+| D5.10 | Parameters have no default values for now (`fn f(x: int = 0)` is an error). Partials cover many uses (D5.5), and defaults can be added later. | assumed |
+| D5.11 | Geode functions can be called with keyword arguments by parameter name: `area(shape=c)`. Partials accept keywords (D9.7), so functions must too. | assumed |
+| D5.12 | There are no `*args` and `**kwargs`, in declarations or at call sites. Python functions that take variadic arguments can still be called with several arguments. | assumed |
+| D5.13 | Every `fn` inside a `struct` is a method and takes `self` first; there are no static methods yet. `self` can't be reassigned. | assumed |
+| D5.14 | Return statements are checked against the return type before running: `return value` in a `-> Nothing` function, a bare `return` when the return type has no `Nothing` (D12.9), and any `return` in a `NoReturn` function are errors. The last one adds a check-time error to the runtime error of D12.13. | assumed |
+| D5.15 | Until the type checker exists, the flow analysis (D5.9) recognizes a call to a `NoReturn` function only when it's a statement that calls, by plain name, a module-level `fn` declared `-> NoReturn` or the builtin `assert_never`. Imported functions aren't recognized yet. | assumed |
+| D5.16 | A `loop` with no `break` for it ends its path for D5.7: it can only be left through `return` or `raise`, so a function may end with it and code after it is unreachable. | assumed |
+| D5.17 | `fn`, `struct`, `type` and `import` appear only at module level (methods are the only functions inside a struct). `fn`, `struct` and `type` are hoisted, so they can be used above their declaration (needed for mutual recursion). `let`, `const` and `import` must come before their first use in top-level code; a function that reads a module-level variable that isn't initialized yet gets a runtime error. | assumed |
 
 ## 6. Assignment
 
@@ -88,6 +105,10 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D6.8 | A declaration may leave out its initializer only when its type includes `or Nothing`. The variable then starts absent (`let cached: str or Nothing`). | decided |
 | D6.9 | There is no deferred initialization: `let label: str` without a value is an error, so a variable can never be read before it is written. | decided |
 | D6.10 | The idiomatic way to choose a value with statements is a function that returns it: `let label: str = pick_label(big)`. | decided |
+| D6.12 | An assignment target is a declared variable, an attribute (`p.x = 1.0`) or an index (`xs[0] = 1`). Assigning to an undeclared name is an error that suggests `let`. | assumed |
+| D6.13 | There's no tuple unpacking (`a, b = pair`, `for k, v in ...`) for now; use indexing or a `match`. Typed unpacking syntax isn't designed, and every loop variable needs one written type (D8.5). | assumed |
+| D6.14 | A function can read module-level variables (D5.4) but can't reassign them; mutating the object they refer to is fine. This follows the note in D6.11 that shared state goes through a mutable object or return values, and avoids Python's `global`. | assumed |
+| D6.15 | `const` always needs an initializer, even for an `or Nothing` type, since it could never get a value later. | assumed |
 
 ## 7. Collections
 
@@ -99,6 +120,10 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D7.4 | Mappings use the same brackets: `["a": 1, "b": 2]`. An empty mapping is `[:]`. | decided |
 | D7.5 | `[ ]` is also used for indexing (`xs[0]`) and type parameters (`List[int]`). The parser tells them apart by position, as Python does. | decided |
 | D7.6 | **Compiler note:** each literal becomes `ast.List`, `ast.Set`, `ast.Tuple` or `ast.Dict`, depending on its type. | decided |
+| D7.7 | The declared type reaches a collection literal (D7.2) in: `let` and `const`, assignment to a declared variable or a struct field, arguments to Geode functions and to struct constructors (and partials of them, by parameter or field), `return`, struct field defaults, and elements of a typed literal (`List[Set[int]]`). | assumed |
+| D7.8 | Where no declared type is known, a literal becomes a `list` or a `dict`: arguments to Python functions (D3.4), index assignment (`d["k"] = [1]`) and expression statements. | assumed |
+| D7.9 | For a union such as `List[int] or Nothing`, the one collection type in the union decides. If there are several (`List[int] or Set[int]`), the literal is an error rather than silently picking one. | assumed |
+| D7.10 | `[]` where a `Dict` is expected is an error that suggests `[:]` (D7.4), and a mapping literal where a `List`, `Set` or `Tuple` is expected is an error. | assumed |
 
 ## 8. Types
 
@@ -111,6 +136,15 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D8.5 | Loop variables always have a written type: `for s: int in scores`. | decided |
 | D8.6 | Pattern bindings never have a written type; the pattern already names it (`Circle(r)` gets `r`'s type from `Circle`). Writing one is an error. | decided |
 | D8.7 | Until the type checker exists, the interpreter checks each loop element against the loop variable's type. This matters most when looping over Python objects. | decided |
+| D8.8 | The builtin type names are `int`, `float`, `str`, `bool`, `bytes`, `List[T]`, `Set[T]`, `Tuple[A, B, ...]`, `Dict[K, V]`, `Iterable[T]`, `Any`, `Nothing`, `Never` and `NoReturn`. Structs, type aliases, function types and any Python class (`pd.DataFrame`) are types too. | assumed |
+| D8.9 | The lowercase `list`, `set`, `tuple` and `dict` are conversion functions (`list(filter(...))`), not types: `let xs: list = ...` is an error that suggests `List`. One spelling per type. | assumed |
+| D8.10 | `bool` isn't an `int`, and `int` isn't a `float`: `let x: int = True` and `let y: float = 2` are errors; write `2.0`. Strict, like the `0.0` defaults in the examples, though Python's typing accepts both. | assumed |
+| D8.11 | `Any` accepts every value except absence; `Any or Nothing` accepts everything. This keeps D12.5 even for untyped Python values. | assumed |
+| D8.12 | Until the type checker exists, the interpreter checks every binding against its type: `let` and `const`, assignment to a declared variable, struct fields (at creation and on assignment), parameters, return values and loop variables (D8.7). | assumed |
+| D8.13 | Runtime type checks are deep for collections: `List[int]` checks every element, `Dict[K, V]` every key and value, `Tuple[A, B]` the length and each item. `Iterable[T]` only checks that the value is iterable, since checking would consume it. | assumed |
+| D8.14 | `type Name = ...` accepts any type, not only a union of structs: `type Id = int or str`. D15.7 is one use of it. | assumed |
+| D8.15 | Parentheses group a type: `(int or str)`. Needed where `or` would be ambiguous (D10.17). | assumed |
+| D8.16 | At runtime a function type only checks that the value is callable, and a Python class is checked with `isinstance`; parameter types of a callable aren't visible at runtime. | assumed |
 
 ## 9. Partial application
 
@@ -124,6 +158,9 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D9.6 | **Compiler note:** `f\|x\|` becomes `functools.partial(f, x)`. | decided |
 | D9.7 | Partials accept keyword arguments: `f\|x, key=1\|`, `Point\|x=0.0\|`. | decided |
 | D9.8 | Passing a keyword at call time that the partial already bound is an error (`Point\|y=0.0\|(x=2.0, y=5.0)`). Python's `functools.partial` would silently replace it, so the compiler wraps the partial in a check. | decided |
+| D9.9 | A partial has a function type, written Rust style: `log\|"warn"\|` has type `fn(str) -> Nothing`. There's no separate `Partial` type. | decided |
+| D9.10 | In a function type, a named parameter is a keyword parameter and an unnamed one is positional: `Point\|y=0.0\|` has type `fn(x: float) -> Point`, because structs take keywords only (D15.3). Positional parameters come first: `fn(str, sep: str) -> Nothing`. | assumed |
+| D9.11 | At runtime a partial is a subclass of `functools.partial` that also enforces D9.8, so the check holds when Python code calls a Geode partial too. | assumed |
 
 ## 10. Operators and the standard library
 
@@ -138,6 +175,17 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D10.7 | **Compiler note:** later, the compiler may replace calls to known stdlib operators with the operator itself (`ast.BinOp(op=ast.BitOr())`). | decided |
 | D10.8 | The other bitwise operators stay: `&`, `^`, `~`, `<<` and `>>`. Only `\|` is removed (D10.1), so bitwise or goes through `geode.std.ops.bit_or`. | decided |
 | D10.9 | Common short functions that would otherwise be lambdas live in a helper module of `geode.std`, like Python's `operator` and `functools`: operator functions (`mul`, `add`, ...), attribute and item getters, and similar. Module names are chosen when the stdlib is built. | decided |
+| D10.10 | Operator precedence, from lowest to highest: `or`; `and`; `not`; comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`, `is`, `is not`); `^`; `&`; `<<` and `>>`; `+` and `-`; `*`, `/` and `%`; unary `-` and `~`; `**` (right-associative); postfix forms (call, index, attribute, partial). This is Python's order without `\|`. | assumed |
+| D10.11 | Comparisons can't be chained: `a < b < c` is an error that suggests `a < b and b < c`. Chaining hides surprises such as `a == b in c`. | assumed |
+| D10.12 | There's no floor-division operator, because `//` starts a comment (D4.9). Floor division is `geode.std.ops.floor_div(a, b)`; `/` is true division, as in Python. | assumed |
+| D10.13 | There's no unary `+`. | assumed |
+| D10.14 | The operands of `and`, `or` and `not` must be `bool`, and the result is a `bool` (`1 and "x"` is a runtime error). They still short-circuit. Strict, and it rules out Python's `or` as a default (see O13). | assumed |
+| D10.15 | The condition of an `if` must be a `bool` at runtime: `if xs { ... }` with a list is an error. Truthiness treats `0`, `""` and `[]` alike and hides bugs. | assumed |
+| D10.16 | `==` is Python's equality, since Geode values are Python values (D2.4). | assumed |
+| D10.17 | `is` is a type test only: `x is T` and `x is not T`, with a type on the right (D12.8). The type is a single type, because `or` would be ambiguous (`x is int or y`): a union needs parentheses, `x is (int or str)`, or an alias. Identity comparison is `geode.std.ops.same(a, b)`. | assumed |
+| D10.18 | Indexing supports Python's slices (`xs[1:3]`, `xs[::2]`) and several indexes (`grid[i, j]`, an index with a tuple), needed for numpy and pandas. | assumed |
+| D10.19 | `name=value` inside call parentheses is always a keyword argument, as for structs and partials, so `print(x = 5)` is a call with the keyword `x` (which Python then rejects), not an assignment. | assumed |
+| D10.20 | The stdlib modules are `geode.std.ops` (operator functions such as `add`, `mul`, `floor_div`, `same`, `bit_or`, `bit_and`, `union`, `any_of`, `all_of`, and the getters `attrgetter`, `itemgetter`, `methodcaller`), `geode.std.func` (`reduce`, `identity`, `compose`) and `geode.std.nothing` (D12.14 to D12.16). They mirror Python's `operator` and `functools`. | assumed |
 
 ## 11. Tooling and diagnostics
 
@@ -146,6 +194,13 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D11.1 | Tooling warnings include duplicate elements in a `Set` literal, nested partials (D9.4) and unreachable code after `return` (D4.11). | decided |
 | D11.2 | The project uses uv, Python 3.14, ruff for linting and formatting, and ty for type checking. | decided |
 | D11.3 | Examples live in `examples/` at the repository root, not in `src/`. | decided |
+| D11.4 | Diagnostics are printed as `file:line:column: error: message` (or `warning:`), followed by the source line with a `^` marker and an optional `hint:` line, like rustc and gcc. | assumed |
+| D11.5 | The lexer and the parser stop at the first error. The checks after parsing (names, scopes, flow, structs) report every error they find. Error recovery in the parser can come later. | assumed |
+| D11.6 | Warnings don't stop a program. `geo` prints them to standard error; when Python imports a `.geo` module they are Python `warnings`. | assumed |
+| D11.7 | The unreachable-code warning (D4.11) is also given after `break`, `continue`, `raise`, an endless `loop`, and a statement whose paths all end (an `if`/`else` that returns in both branches). | assumed |
+| D11.8 | The nested-partial warning (D9.4) is given for a partial inside another partial's arguments (`f\|(g\|y\|)\|`), the case D9.3 needs parentheses for. A partial of a partial (`(f\|x\|)\|y\|`) isn't warned about. | assumed |
+| D11.9 | Duplicate keys in a mapping literal give a warning, like duplicate `Set` elements (D11.1), since Python keeps only the last value. | assumed |
+| D11.10 | Words from other languages get an error with a hint: `while`, `elif`, `def`, `class`, `lambda`, `try`, `None`, `null`, `nil`, `&&`, `\|\|` and `!` (for example "there's no `while`; use `for` or `loop`"). | assumed |
 
 ## 12. Absence (`Nothing`) and the bottom type (`Never`)
 
@@ -170,6 +225,10 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D12.11 | `NoReturn` is the return type of a function that never ends normally: it always raises or loops forever. | decided |
 | D12.12 | `NoReturn` is only allowed as a return type, and `-> Never` is an error (use `-> NoReturn`), so each name has one job. | decided |
 | D12.13 | A `NoReturn` function that returns is an error: at runtime in the interpreter, and at check time once the type checker exists. | decided |
+| D12.14 | `None` is passed into Python (D12.7) with `geode.std.nothing.none`, a constant holding `None`: `import geode.std.nothing.none`, then `sorted(xs, key=none)`. | assumed |
+| D12.15 | A variable is made absent by assigning `geode.std.nothing.none`; there's no `clear` statement. | assumed |
+| D12.16 | The default and the accept-the-error forms are functions, not syntax: `or_else(value, fallback)` and `expect(value, "message")` in `geode.std.nothing`. There's no `??` or `.expect()` method yet. | assumed |
+| D12.17 | When absence reaches a binding whose type has no `Nothing` (D12.5), the error names the fix: "absence (`Nothing`) can't be stored in `x: str`; declare it as `str or Nothing`". | assumed |
 
 ## 13. Variables and scope
 
@@ -186,6 +245,8 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D13.9 | **Compiler note:** because nothing is shadowed inside a function, Geode locals map straight onto Python locals without renaming, and sibling blocks share one Python variable. **Exception:** a local that shadows a module-level name or a builtin (allowed by D13.6) is renamed, for example `count` to `count_1`. Python treats a name assigned anywhere in a function as local to the whole function, so without renaming, earlier reads of the module-level name or builtin would fail with `UnboundLocalError`. | decided |
 | D13.10 | ~~A loop variable captured by a closure gets a fresh binding on every pass.~~ No longer applies: there are no closures (D5.4), and partials evaluate their arguments right away (D9.5), so `callbacks.append(print\|i\|)` stores the current `i`. | superseded |
 | D13.11 | Loop variables are `const`: reassigning one inside the loop body is an error. | decided |
+| D13.12 | Code in top-level blocks (an `if`, `for`, `loop` or `match` at module level) follows D13.4 too: it can't redeclare a name of an enclosing block or of the module, but sibling blocks may reuse names (D13.5). | assumed |
+| D13.13 | Names are resolved by position, not per function: inside a function, a read of a module-level name before a local with the same name is declared still sees the module-level name (as D13.9 requires of the compiler). | assumed |
 
 ## 14. Pattern matching
 
@@ -194,6 +255,12 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D14.1 | `match` uses Rust-style arms: `Pattern => { ... }`. | decided |
 | D14.2 | `match` is a statement (D5.2), so each arm's body is a block. Arms are separated by line breaks, without commas. A one-statement arm fits on one line (D4.4): `Circle(r) => { return 3.14 * r * r }`. | decided |
 | D14.3 | **Compiler note:** `match` lowers to Python's `match` statement. | decided |
+| D14.4 | The patterns are: wildcard `_`, capture `name`, literals (numbers, negative numbers, strings, `True`, `False`), `Nothing`, and class patterns `Circle(r)`, `Point(x, y)`, `Point(x=0.0, y=py)` and `Circle()`. Positional sub-patterns follow the field order (D15.6). | assumed |
+| D14.5 | A bare name in a pattern is always a capture, except `_` and `Nothing`. A bare struct or type name (`Circle =>`) is an error that suggests `Circle()`, which avoids Python's silent-capture trap. | assumed |
+| D14.6 | A builtin type in a class pattern matches the type and binds the whole value, as in Python: `int(n)`. Following D8.10, `int()` doesn't match `True`. | assumed |
+| D14.7 | There are no guards (`if` in an arm) and no or-patterns yet. | assumed |
+| D14.8 | Until the type checker exists, a `match` counts as exhaustive for D5.9 when an arm is a capture or `_`, or when the subject is a variable whose written type is a union of structs (also through a `type` alias), `bool`, or `T or Nothing`, and the arms cover every case with sub-patterns that are all captures or `_`. This covers `area(shape: Shape)` in the examples. | assumed |
+| D14.9 | A value that no arm matches is a runtime error; Python would silently do nothing. | assumed |
 
 ## 15. Structs
 
@@ -207,6 +274,51 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D15.6 | Patterns may still match fields by position, in declaration order: `Point(x, y) => { ... }`. Only construction is keyword-only. | decided |
 | D15.7 | A type with variants is a union of structs, declared with `type`: `type Shape = Circle or Rect`. Each variant is an ordinary struct and a type of its own. | decided |
 | D15.8 | There's no shared behaviour on unions for now: a union has no methods of its own. Code that works on every variant is a function with a `match`. Shared behaviour is revisited together with inheritance (O19). | decided |
+| D15.9 | Structs have no inheritance for now (see O19). | assumed |
+| D15.10 | There are no `const` fields and no frozen structs for now: all fields are mutable (D15.5), and structs aren't hashable (see O21). | assumed |
+| D15.11 | At runtime a struct is a Python `@dataclass(kw_only=True, slots=True)` with `__match_args__` in field order. Equality compares fields. Assigning a field checks its type, and an unknown field is an error. | assumed |
+| D15.12 | A field default is evaluated again for every new struct, so `tags: List[str] = []` never shares one list between structs. Defaults may only use module-level names. | assumed |
+
+## 16. Lexical syntax
+
+| ID | Decision | Status |
+|---|---|---|
+| D16.1 | Booleans are written `True` and `False`, as keywords. Values are Python objects (D2.4), so `print(True)` prints `True`; a lowercase spelling would print differently from how it's written. | assumed |
+| D16.2 | Integer literals are decimal (`42`), hexadecimal (`0xFF`), octal (`0o17`) or binary (`0b1010`), with `_` between digits (`1_000_000`). A leading zero (`007`), a trailing or doubled `_` and an empty prefix (`0x`) are errors. | assumed |
+| D16.3 | Float literals are `1.5`, `1.5e-3` and `2e10`, with `_` between digits. A digit is needed on both sides of the `.` (`1.` and `.5` are errors). There are no complex literals. | assumed |
+| D16.4 | Strings use double quotes only (`"text"`) and can't span lines. Single quotes are an error that suggests double quotes. There are no triple-quoted, raw, byte or f-strings yet; text is joined with `+` and `str()`. | assumed |
+| D16.5 | String escapes are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\xHH` and `\u{H...}` (1 to 6 hex digits). Any other escape is an error, where Python would silently keep `\d`. | assumed |
+| D16.6 | Identifiers follow Python's rules (`str.isidentifier`), so every Geode name is a valid Python name for the compiler. | assumed |
+| D16.7 | The keywords are `let const fn return if else for in loop break continue match struct type import as and or not is raise True False`. `self` is an ordinary name with the rules of D15.4, and `while` is not a keyword (D5.8). | assumed |
+| D16.8 | `:=` is lexed as one token, so that the parser can report "the walrus operator isn't allowed" (D6.3). | assumed |
+
+## 17. Modules, imports and programs
+
+| ID | Decision | Status |
+|---|---|---|
+| D17.1 | There's one import form: `import a.b.c`, optionally `as d`. It binds the **last** part (`c`) or the alias. `a.b.c` may be a module or a name inside module `a.b`: `import geode.std.ops.any_of` binds the function `any_of`, and `import os.path` binds `path`. There's no `from ... import`. This matches the examples and gives one form for modules and single names. | assumed |
+| D17.2 | `import x` looks for a Python builtin module first, then for `x.geo` (or a package directory) on `sys.path`, then for a Python module. The directory of the program being run comes first on `sys.path`. `geode.std` is a package inside `geode`, so the stdlib can't be shadowed. A `.geo` file wins over a `.py` file with the same name, which helps a step-by-step rewrite. | assumed |
+| D17.3 | Every module-level name is visible to importers, as in Python, until module exports are designed (O16). | assumed |
+| D17.4 | `import geode` installs the import hook of D3.2, so Python code needs one line before importing `.geo` modules. `geo` installs it before running a program. | assumed |
+| D17.5 | Until the type checker exists, names that come from an import aren't checked further before running: their attributes, signatures and `NoReturn` status are unknown, because no module is loaded during checking. | assumed |
+| D17.6 | A program is its module: `geo file.geo` runs the top-level statements from top to bottom. There's no `main` function. Extra command-line arguments are in `sys.argv`. | assumed |
+
+## 18. Errors and exceptions
+
+| ID | Decision | Status |
+|---|---|---|
+| D18.1 | `raise` raises an exception value: `raise ValueError("bad input")`. It ends its path for D5.7, like `return`. There's no bare re-raise. | assumed |
+| D18.2 | Errors can't be caught in Geode yet: there's no `try`. Errors from Python propagate and stop the program. Catching is tied to `Result` (O2), which is postponed. | assumed |
+| D18.3 | The common exception classes are builtins, so `raise` needs no import: `Exception`, `ValueError`, `TypeError`, `KeyError`, `IndexError`, `LookupError`, `RuntimeError`, `ArithmeticError`, `ZeroDivisionError`, `AssertionError`, `NotImplementedError`, `OSError` and `FileNotFoundError`. | assumed |
+| D18.4 | Errors raised by the interpreter itself are `geode.GeodeRuntimeError`, and failed type checks are `geode.GeodeTypeError` (also a Python `TypeError`), so Python callers of Geode modules can catch them. `geo` shows the file, line and column, the source line and a Geode traceback. | assumed |
+
+## 19. Builtins
+
+| ID | Decision | Status |
+|---|---|---|
+| D19.1 | The builtin functions are `print len range str int float bool bytes list set tuple dict sorted reversed enumerate zip map filter min max sum abs round any all iter next repr input open chr ord hex bin oct divmod hash format assert_never`. Left out: `isinstance` (use `is`), `type` (a keyword), `id`, `getattr`, `setattr`, `eval`, `exec` and `globals`. | assumed |
+| D19.2 | `assert_never(value: Never) -> NoReturn` is a builtin that always raises, as used in the examples without an import. | assumed |
+| D19.3 | Type-only names used as values are an error: "`Nothing` is a type, not a value" (D12.1), and likewise for `List`, `Set`, `Tuple`, `Dict`, `Iterable`, `Any`, `Never` and `NoReturn`. | assumed |
 
 ---
 
@@ -215,17 +327,16 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | ID | Question | Notes |
 |---|---|---|
 | O2 | `Result` / `Option` and the `?` operator. | Postponed on purpose. |
-| O5 | The order in which `import` looks things up: the `geode.std` stdlib, `.geo` files, then Python modules? | Decide when `import` is designed. |
-| O19 | Struct inheritance: none, single, or only from Python classes (needed for custom exceptions, Django models, pydantic)? | Left for later. |
-| O21 | `const` fields, and frozen structs: a mutable struct can't be hashed, so it can't go in a `Set` or be a mapping key. Freeze a struct automatically when all its fields are `const`? | |
-| O23 | What structs compile into: a Python `@dataclass` (with `kw_only=True` and `__match_args__` for patterns), a plain class, or something else. | Left open for now. |
-| O24 | The type of a partial: a dedicated `Partial` type, `Callable[[str], Nothing]` as in Python, or a function type `fn(str) -> Nothing`? | All three are used in `examples/example.geo`. |
-| O27 | Import syntax: can a single function be imported with a dotted path (`import geode.std.ops.any_of`), or is there a `from ... import` form? | O5 covers only the lookup order. |
-| O28 | Exceptions: how Geode raises and catches errors (`raise`, `try`), and how that relates to `Result` (O2). | Not designed yet. |
+| O5 | The order in which `import` looks things up: the `geode.std` stdlib, `.geo` files, then Python modules? | Decide when `import` is designed. Assumed for the interpreter: D17.2. |
+| O19 | Struct inheritance: none, single, or only from Python classes (needed for custom exceptions, Django models, pydantic)? | Left for later. Assumed for the interpreter: D15.9. |
+| O21 | `const` fields, and frozen structs: a mutable struct can't be hashed, so it can't go in a `Set` or be a mapping key. Freeze a struct automatically when all its fields are `const`? | Assumed for the interpreter: D15.10. |
+| O23 | What structs compile into: a Python `@dataclass` (with `kw_only=True` and `__match_args__` for patterns), a plain class, or something else. | Left open for now. Assumed for the interpreter: D15.11. |
+| O27 | Import syntax: can a single function be imported with a dotted path (`import geode.std.ops.any_of`), or is there a `from ... import` form? | O5 covers only the lookup order. Assumed for the interpreter: D17.1. |
+| O28 | Exceptions: how Geode raises and catches errors (`raise`, `try`), and how that relates to `Result` (O2). | Not designed yet. Assumed for the interpreter: D18.1, D18.2, D18.3. |
 | O9 | Confirm the remaining assumed decisions above. | The newline rule (D4.5, D4.6) is confirmed. |
-| O13 | `Nothing` details: the default operator (such as `??`), the accept-the-error form (such as `.expect("msg")`), the stdlib name for passing `None` to Python, and how to make a variable absent without a value (a statement such as `clear x`). Bare `return` (D12.9) and declarations without an initializer (D6.8) are decided. | `Nothing` is decided (D12). Python's `or` doesn't work as a default, because it also replaces `0`, `""` and `[]`. |
-| O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | |
-| O18 | What do `is` and `==` mean in Geode? In Python, `is` compares identity and `==` compares equality; D12.8 proposes `is` as a type test (`x is Nothing`), as in Kotlin. | Decides D12.8. |
+| O13 | `Nothing` details: the default operator (such as `??`), the accept-the-error form (such as `.expect("msg")`), the stdlib name for passing `None` to Python, and how to make a variable absent without a value (a statement such as `clear x`). Bare `return` (D12.9) and declarations without an initializer (D6.8) are decided. | `Nothing` is decided (D12). Python's `or` doesn't work as a default, because it also replaces `0`, `""` and `[]`. Assumed for the interpreter: D12.14, D12.15, D12.16. |
+| O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | Assumed for the interpreter: D17.3. |
+| O18 | What do `is` and `==` mean in Geode? In Python, `is` compares identity and `==` compares equality; D12.8 proposes `is` as a type test (`x is Nothing`), as in Kotlin. | Decides D12.8. Assumed for the interpreter: D10.16, D10.17. |
 
 ---
 
@@ -256,6 +367,9 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Bitwise operators `&`, `^`, `~`, `<<` and `>>` are lexed (D10.8)
 - [ ] Errors report the file, line and column
 - [ ] Tests for every rule above
+- [ ] Booleans `True`/`False`, number literals, double-quoted strings and escapes, with errors for the other forms (D16.1 to D16.5)
+- [ ] Identifiers, keywords and `:=` as one token (D16.6 to D16.8)
+- [ ] A terminator is inserted at the end of the file when the last token qualifies (D4.14)
 
 ### Phase 2: parser and AST
 
@@ -303,6 +417,22 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Inside a partial's arguments, `|` closes the list; a nested partial needs parentheses (D9.3)
 - [ ] `|` anywhere else in an expression is an error (D10.1)
 - [ ] Tests for every rule above, including error messages
+- [ ] `else` on the line after `}`, a block `{` on the next line, and a line that starts with an operator are errors with hints (D4.15 to D4.17)
+- [ ] `;` inside brackets is an error; `else if`, bare blocks, `break`/`continue` rules, and calls as the only expression statements (D4.18 to D4.22)
+- [ ] No parameter defaults or `*args`; keyword arguments by name; methods take `self` first (D5.10 to D5.13)
+- [ ] Return statements are checked against the return type (D5.14)
+- [ ] The flow analysis recognizes `NoReturn` calls and endless `loop`s (D5.15, D5.16)
+- [ ] `fn`, `struct`, `type` and `import` only at module level, with hoisting (D5.17)
+- [ ] Assignment targets, no tuple unpacking, no reassigning module-level variables in functions, `const` needs a value (D6.12 to D6.15)
+- [ ] Builtin type names, lowercase collection types rejected, any type in `type` aliases, parentheses in types (D8.8, D8.9, D8.14, D8.15)
+- [ ] Function types with named (keyword) parameters (D9.10)
+- [ ] Operator precedence, no comparison chaining, no unary `+`, `is` and `is not` with a type, slices, `name=value` as keyword arguments (D10.10, D10.11, D10.13, D10.17 to D10.19)
+- [ ] Top-level blocks follow D13.4, and names are resolved by position (D13.12, D13.13)
+- [ ] Patterns, bare struct names in patterns, exhaustiveness for D5.9 (D14.4, D14.5, D14.7, D14.8)
+- [ ] `import a.b.c [as d]` binds the last part (D17.1)
+- [ ] `raise` statement that ends its path (D18.1)
+- [ ] Words from other languages give an error with a hint (D11.10)
+- [ ] Type-only names as values are an error (D19.3)
 
 ### Phase 3: interpreter
 
@@ -317,6 +447,16 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Structs are created with keyword arguments, have mutable fields and can be matched by position (D15.3, D15.5, D15.6)
 - [ ] `geo file.geo` runs a program (D1.3)
 - [ ] Every program in `examples/` runs, with its output checked by tests
+- [ ] Literals get their collection type wherever a declared type is known, and are `list`/`dict` elsewhere; ambiguous unions and `[]` for a `Dict` are errors (D7.7 to D7.10)
+- [ ] Every binding is checked against its type, deeply for collections; `bool` isn't `int`, `int` isn't `float`; `Any` excludes absence; function types and Python classes (D8.10 to D8.13, D8.16)
+- [ ] Partials are typed with function types and enforce D9.8 for Python callers too (D9.9, D9.11)
+- [ ] `and`, `or`, `not` and `if` conditions need `bool`; `==` is Python equality (D10.14 to D10.16)
+- [ ] The absence error names the fix (D12.17)
+- [ ] Builtin types in class patterns, and an error when no arm matches (D14.6, D14.9)
+- [ ] Structs are kw-only slotted dataclasses with checked fields and per-instance defaults (D15.11, D15.12)
+- [ ] A program runs its top-level statements; `sys.argv` holds the arguments (D17.6)
+- [ ] No `try`; builtin exception classes; `GeodeRuntimeError`, `GeodeTypeError` and a Geode traceback (D18.2 to D18.4)
+- [ ] Builtin functions, including `assert_never` (D19.1, D19.2)
 
 ### Phase 4: Python interop
 
@@ -324,6 +464,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Literals passed to Python functions arrive as `list` (D3.4)
 - [ ] An import hook lets Python `import` a `.geo` module (D3.2)
 - [ ] A test with a mixed project: Python importing Geode, and Geode importing Python (D3.3)
+- [ ] Import lookup order, everything exported, `import geode` installs the hook, imported names aren't checked statically (D17.2 to D17.5)
 
 ### Phase 5: standard library
 
@@ -332,6 +473,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] `any_of` and `all_of` (D10.5)
 - [ ] Helper module with short functions in the style of `operator` and `functools` (D10.9)
 - [ ] A test that filters a pandas DataFrame with a boolean mask (D10.2)
+- [ ] `floor_div` and the other `geode.std.ops`, `geode.std.func` and `geode.std.nothing` functions (D10.12, D10.20, D12.14 to D12.16)
 
 ### Phase 6: diagnostics and warnings
 
@@ -339,6 +481,9 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Warning for duplicate elements in a `Set` literal (D11.1)
 - [ ] Warning for nested partials (D9.4, D11.1)
 - [ ] Warning for unreachable code after `return` (D4.11)
+- [ ] Diagnostic format with source line, marker and hint (D11.4)
+- [ ] The parser stops at the first error; later checks report them all; warnings don't stop a program (D11.5, D11.6)
+- [ ] Unreachable-code, nested-partial and duplicate-mapping-key warnings as in D11.7 to D11.9
 
 ### Phase 7: type checker
 
