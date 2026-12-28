@@ -4,7 +4,7 @@ Geode is an experimental programming language that runs on Python. It aims to st
 
 > **Status:** the language is being designed, and an interpreter is being written by hand on this branch. Anything can change.
 
-A working reference interpreter is on the [`interpreter`](https://github.com/DavidStrootman/geode/tree/interpreter) branch.
+A working reference interpreter is on the [`interpreter`](https://github.com/DavidStrootman/geode/tree/interpreter) branch. That interpreter is entirely AI-generated and will be replaced at some point by the one written by hand here.
 
 ## A quick look
 
