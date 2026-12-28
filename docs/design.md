@@ -138,7 +138,7 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D8.7 | Until the type checker exists, the interpreter checks each loop element against the loop variable's type. This matters most when looping over Python objects. | decided |
 | D8.8 | The builtin type names are `int`, `float`, `str`, `bool`, `bytes`, `List[T]`, `Set[T]`, `Tuple[A, B, ...]`, `Dict[K, V]`, `Iterable[T]`, `Any`, `Nothing`, `Never` and `NoReturn`. Structs, type aliases, function types and any Python class (`pd.DataFrame`) are types too. | assumed |
 | D8.9 | The lowercase `list`, `set`, `tuple` and `dict` are conversion functions (`list(filter(...))`), not types: `let xs: list = ...` is an error that suggests `List`. One spelling per type. | assumed |
-| D8.10 | `bool` isn't an `int`, and `int` isn't a `float`: `let x: int = True` and `let y: float = 2` are errors; write `2.0`. Strict, like the `0.0` defaults in the examples, though Python's typing accepts both. | assumed |
+| D8.10 | `bool` isn't accepted where an `int` or `float` is declared, but `int` is accepted for `float`, everywhere a type is checked (the same rule D15.12 gives for struct fields): `let x: int = True` is an error, `let y: float = 2` is fine. | assumed |
 | D8.11 | `Any` accepts every value except absence; `Any or Nothing` accepts everything. This keeps D12.5 even for untyped Python values. | assumed |
 | D8.12 | Until the type checker exists, the interpreter checks every binding against its type: `let` and `const`, assignment to a declared variable, struct fields (at creation and on assignment), parameters, return values and loop variables (D8.7). | assumed |
 | D8.13 | Runtime type checks are deep for collections: `List[int]` checks every element, `Dict[K, V]` every key and value, `Tuple[A, B]` the length and each item. `Iterable[T]` only checks that the value is iterable, since checking would consume it. | assumed |
@@ -273,11 +273,17 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D15.5 | Fields are mutable by default. | decided |
 | D15.6 | Patterns may still match fields by position, in declaration order: `Point(x, y) => { ... }`. Only construction is keyword-only. | decided |
 | D15.7 | A type with variants is a union of structs, declared with `type`: `type Shape = Circle or Rect`. Each variant is an ordinary struct and a type of its own. | decided |
-| D15.8 | There's no shared behaviour on unions for now: a union has no methods of its own. Code that works on every variant is a function with a `match`. Shared behaviour is revisited together with inheritance (O19). | decided |
-| D15.9 | Structs have no inheritance for now (see O19). | assumed |
-| D15.10 | There are no `const` fields and no frozen structs for now: all fields are mutable (D15.5), and structs aren't hashable (see O21). | assumed |
-| D15.11 | At runtime a struct is a Python `@dataclass(kw_only=True, slots=True)` with `__match_args__` in field order. Equality compares fields. Assigning a field checks its type, and an unknown field is an error. | assumed |
-| D15.12 | A field default is evaluated again for every new struct, so `tags: List[str] = []` never shares one list between structs. Defaults may only use module-level names. | assumed |
+| D15.8 | There's no shared behaviour on unions for now: a union has no methods of its own. Code that works on every variant is a function with a `match`. | decided |
+| D15.9 | Single inheritance: a struct may extend one base, which is either a Python class or another struct. There's no multiple inheritance. | decided |
+| D15.10 | A base is written with `extends`: `struct Admin extends User { ... }`. | assumed |
+| D15.11 | Structs are strict about data types: creating a struct or assigning a field checks the value against the field's declared type, and a mismatch is an error. Values are never converted: `Point(x="1.0")` is an error, not `1.0`. | decided |
+| D15.12 | Strictness details: `bool` isn't accepted for an `int` or `float` field, even though Python treats `bool` as an `int`; `int` is accepted for a `float` field; collection fields are checked element by element (`List[int]`, `Dict[str, int]`). | assumed |
+| D15.13 | A struct may redefine a method of its base (overriding). The base's version is called with `super()`, as in Python. | assumed |
+| D15.14 | Structs are real Python classes at runtime, in the interpreter too, with `__annotations__` holding real Python types, so Python libraries that inspect classes work with them. | assumed |
+| D15.15 | There are no `const` fields and no frozen structs for now: all fields are mutable (D15.5), and structs aren't hashable (see O21). | assumed |
+| D15.16 | At runtime a struct is a Python `@dataclass(kw_only=True)` with `__match_args__` in field order, so it fits D15.14. Equality compares fields. Assigning a field checks its type (D15.11), and assigning an unknown field is an error. | assumed |
+| D15.17 | A field default is evaluated again for every new struct, so `tags: List[str] = []` never shares one list between structs. Defaults may only use module-level names. | assumed |
+| D15.18 | A struct that extends another struct inherits its fields (base fields first, for D15.6) and methods, and may not redeclare a base field. A struct that extends a Python class passes no arguments to the class's `__init__`. `super()` works only inside methods. | assumed |
 
 ## 16. Lexical syntax
 
@@ -289,7 +295,7 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D16.4 | Strings use double quotes only (`"text"`) and can't span lines. Single quotes are an error that suggests double quotes. There are no triple-quoted, raw, byte or f-strings yet; text is joined with `+` and `str()`. | assumed |
 | D16.5 | String escapes are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\xHH` and `\u{H...}` (1 to 6 hex digits). Any other escape is an error, where Python would silently keep `\d`. | assumed |
 | D16.6 | Identifiers follow Python's rules (`str.isidentifier`), so every Geode name is a valid Python name for the compiler. | assumed |
-| D16.7 | The keywords are `let const fn return if else for in loop break continue match struct type import as and or not is raise True False`. `self` is an ordinary name with the rules of D15.4, and `while` is not a keyword (D5.8). | assumed |
+| D16.7 | The keywords are `let const fn return if else for in loop break continue match struct extends type import as and or not is raise True False`. `self` is an ordinary name with the rules of D15.4, and `while` is not a keyword (D5.8). | assumed |
 | D16.8 | `:=` is lexed as one token, so that the parser can report "the walrus operator isn't allowed" (D6.3). | assumed |
 
 ## 17. Modules, imports and programs
@@ -328,9 +334,9 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 |---|---|---|
 | O2 | `Result` / `Option` and the `?` operator. | Postponed on purpose. |
 | O5 | The order in which `import` looks things up: the `geode.std` stdlib, `.geo` files, then Python modules? | Decide when `import` is designed. Assumed for the interpreter: D17.2. |
-| O19 | Struct inheritance: none, single, or only from Python classes (needed for custom exceptions, Django models, pydantic)? | Left for later. Assumed for the interpreter: D15.9. |
-| O21 | `const` fields, and frozen structs: a mutable struct can't be hashed, so it can't go in a `Set` or be a mapping key. Freeze a struct automatically when all its fields are `const`? | Assumed for the interpreter: D15.10. |
-| O23 | What structs compile into: a Python `@dataclass` (with `kw_only=True` and `__match_args__` for patterns), a plain class, or something else. | Left open for now. Assumed for the interpreter: D15.11. |
+| O29 | Pydantic integration. Left out for now. The preferred direction was opting in per struct through inheritance (`struct User extends BaseModel`); a global install flag that switches all structs was considered but makes the same code behave differently. Pydantic also needs decorators, class methods and class-level attributes, which Geode doesn't have yet. | Deferred. |
+| O21 | `const` fields, and frozen structs: a mutable struct can't be hashed, so it can't go in a `Set` or be a mapping key. Freeze a struct automatically when all its fields are `const`? | Assumed for the interpreter: D15.15. |
+| O23 | What structs compile into: a Python `@dataclass` (with `kw_only=True` and `__match_args__` for patterns), a plain class, or something else. | Left open for now. Assumed for the interpreter: D15.16. |
 | O27 | Import syntax: can a single function be imported with a dotted path (`import geode.std.ops.any_of`), or is there a `from ... import` form? | O5 covers only the lookup order. Assumed for the interpreter: D17.1. |
 | O28 | Exceptions: how Geode raises and catches errors (`raise`, `try`), and how that relates to `Result` (O2). | Not designed yet. Assumed for the interpreter: D18.1, D18.2, D18.3. |
 | O9 | Confirm the remaining assumed decisions above. | The newline rule (D4.5, D4.6) is confirmed. |
@@ -448,12 +454,16 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] `geo file.geo` runs a program (D1.3)
 - [ ] Every program in `examples/` runs, with its output checked by tests
 - [ ] Literals get their collection type wherever a declared type is known, and are `list`/`dict` elsewhere; ambiguous unions and `[]` for a `Dict` are errors (D7.7 to D7.10)
-- [ ] Every binding is checked against its type, deeply for collections; `bool` isn't `int`, `int` isn't `float`; `Any` excludes absence; function types and Python classes (D8.10 to D8.13, D8.16)
+- [ ] Every binding is checked against its type, deeply for collections; `bool` isn't `int` or `float`, `int` is accepted for `float`; `Any` excludes absence; function types and Python classes (D8.10 to D8.13, D8.16)
 - [ ] Partials are typed with function types and enforce D9.8 for Python callers too (D9.9, D9.11)
 - [ ] `and`, `or`, `not` and `if` conditions need `bool`; `==` is Python equality (D10.14 to D10.16)
 - [ ] The absence error names the fix (D12.17)
 - [ ] Builtin types in class patterns, and an error when no arm matches (D14.6, D14.9)
-- [ ] Structs are kw-only slotted dataclasses with checked fields and per-instance defaults (D15.11, D15.12)
+- [ ] Single inheritance with `extends`, from a struct or a Python class (D15.9, D15.10, D15.18)
+- [ ] Struct fields are checked strictly at creation and assignment, without conversion (D15.11, D15.12)
+- [ ] Method overriding and `super()` (D15.13)
+- [ ] Structs are real Python classes with real `__annotations__` (D15.14)
+- [ ] Structs are kw-only dataclasses with checked fields and per-instance defaults (D15.15 to D15.17)
 - [ ] A program runs its top-level statements; `sys.argv` holds the arguments (D17.6)
 - [ ] No `try`; builtin exception classes; `GeodeRuntimeError`, `GeodeTypeError` and a Geode traceback (D18.2 to D18.4)
 - [ ] Builtin functions, including `assert_never` (D19.1, D19.2)
