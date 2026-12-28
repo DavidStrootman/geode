@@ -7,6 +7,7 @@ the syntax (names, scopes, flow) live in `geode.analysis`.
 from __future__ import annotations
 
 import dataclasses
+import keyword
 from collections.abc import Callable
 
 from geode.diagnostics import CompileError, Diagnostic
@@ -174,6 +175,25 @@ class Parser:
         if self.tok.kind is kind:
             return self.advance()
         raise self.unexpected(expected or f"`{kind.value}`")
+
+    def is_member_name(self, token: Token) -> bool:
+        """A name of a Python attribute, keyword argument or module (D17.13).
+
+        Geode keywords that aren't Python keywords (`type`, `match`, `use`, ...) are
+        accepted here, so `event.type` and `f(type=1)` work with Python code.
+        """
+        if token.kind is K.IDENT:
+            return True
+        return (
+            token.kind.value == token.text
+            and token.text.isidentifier()
+            and not keyword.iskeyword(token.text)
+        )
+
+    def expect_member(self, what: str) -> Token:
+        if self.is_member_name(self.tok):
+            return self.advance()
+        return self.expect_ident(what)
 
     def expect_ident(self, what: str) -> Token:
         if self.tok.kind is K.IDENT:
@@ -832,7 +852,7 @@ class Parser:
                 )
             if self.at(K.LPAREN):
                 return self.use_group(tuple(parts), start)
-            parts.append(self.expect_ident("a name after `.`").text)
+            parts.append(self.expect_member("a name after `.`").text)
         alias: str | None = None
         if self.accept(K.AS):
             alias = self.expect_ident("a name after `as`").text
@@ -843,7 +863,7 @@ class Parser:
         self.advance()
         items: list[ast.UseItem] = []
         while not self.at(K.RPAREN):
-            name = self.expect_ident("a name in the group")
+            name = self.expect_member("a name in the group")
             if self.at(K.DOT):
                 raise self.error(
                     "an item in a `use` group is a single name",
@@ -927,7 +947,7 @@ class Parser:
         parts = [token.text]
         while self.at(K.DOT):
             self.advance()
-            parts.append(self.expect_ident("a name after `.`").text)
+            parts.append(self.expect_member("a name after `.`").text)
         named = ast.NamedType(tuple(parts), self.span_from(token.span))
         if not self.at(K.LBRACKET):
             return named
@@ -970,7 +990,7 @@ class Parser:
         self.advance()
         parts = [token.text]
         while self.accept(K.DOT):
-            parts.append(self.expect_ident("a name after `.`").text)
+            parts.append(self.expect_member("a name after `.`").text)
         if self.at(K.COLON):
             raise self.error(
                 "pattern bindings don't have a type",
@@ -1139,7 +1159,7 @@ class Parser:
                 expr = self.index(expr)
             elif token.kind is K.DOT:
                 self.advance()
-                name = self.expect_ident("a name after `.`")
+                name = self.expect_member("a name after `.`")
                 expr = ast.Attribute(expr, name.text, self.span_from(expr.span))
             elif token.kind is K.PIPE and not self.pipe_closes:
                 expr = self.partial(expr)
@@ -1193,7 +1213,7 @@ class Parser:
             seen_keywords: set[str] = set()
             while not self.at(close_kind):
                 start = self.tok
-                if start.kind is K.IDENT and self.peek().kind is K.ASSIGN:
+                if self.is_member_name(start) and self.peek().kind is K.ASSIGN:
                     self.advance()
                     self.advance()
                     value = self.expression()
