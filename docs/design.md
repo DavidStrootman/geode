@@ -50,7 +50,7 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D4.3 | `;` is an optional separator for putting several statements on one line (`x = 1; y = 2`). It's never required, and a trailing `;` has no effect. | decided |
 | D4.4 | A one-statement block may be written on a single line: `if done { x = 1 }`. | decided |
 | D4.5 | **Newline rule (Go style):** the lexer inserts a statement terminator after a line that ends in an identifier, a literal, `)`, `]`, `}`, `return`, `break`, `continue` or the closing `\|` of a partial. The parser never sees raw newlines. | decided |
-| D4.6 | As a consequence of D4.5, the opening `{` must be on the same line as `if`, `fn`, `while` and so on. An expression that continues onto the next line must end the first line with an operator. | decided |
+| D4.6 | As a consequence of D4.5, the opening `{` must be on the same line as `if`, `fn`, `for`, `loop` and so on. An expression that continues onto the next line must end the first line with an operator. | decided |
 | D4.7 | Line breaks inside `( )` and `[ ]` are ignored, as in Python, so multi-line calls and collections work without trailing commas. | decided |
 | D4.8 | Logical operators are the keywords `and`, `or` and `not`, as in Python. There is no `\|\|` or `&&` token. | decided |
 | D4.9 | Line comments start with `//` and run to the end of the line. | decided |
@@ -69,6 +69,9 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | D5.4 | There are no closures: no anonymous function literals and no implicit capture. A function sees only its parameters and module-level names. | decided |
 | D5.5 | State that a callback needs is passed in with a partial: a named function takes it as a parameter, and a partial binds it (`filter(above\|threshold\|, xs)`). | decided |
 | D5.6 | Nested functions aren't allowed for now. They may be allowed later, without capture. | decided |
+| D5.7 | Every path through a function ends in an explicit `return`, including in a function with return type `Nothing`, which uses a bare `return`. The `return` doesn't have to be the last statement: an `if`/`else` or a `match` whose branches all return also counts. Because a function can return early, this keeps every exit visible. A function that can reach its end without returning is an error. `NoReturn` functions are the exception: they never end normally (D12.11). | decided |
+| D5.8 | There are two loops: `for` over an iterable and `loop` for an endless loop that ends with `break`. There's no `while`. A `for` loop runs once per element, and only `loop` signals an open-ended number of passes, which makes loop lengths easier to reason about. | decided |
+| D5.9 | Checking D5.7 needs a flow analysis: `if` without `else` doesn't cover every path, a `match` covers every path only when it is exhaustive, and a call to a `NoReturn` function ends its path. | decided |
 
 ## 6. Assignment
 
@@ -76,7 +79,7 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 |---|---|---|
 | D6.1 | Assignment is a statement. It can never appear inside an expression. | decided |
 | D6.2 | There is no chained assignment (`a = b = 0`). | decided |
-| D6.3 | There is no assignment in conditions and no walrus operator (`while line = read()`, `if (n := ...)`). | decided |
+| D6.3 | There is no assignment in conditions and no walrus operator (`if line = read()`, `if (n := ...)`). | decided |
 | D6.4 | An `=` in an expression position is a parse error, with a hint such as "assignment isn't allowed here; did you mean `==`?". | decided |
 | D6.5 | ~~Assignments are allowed inside blocks used as values.~~ No longer applies: blocks don't produce values (D5.2). | superseded |
 | D6.6 | Compound assignment (`+=`, `-=` and so on) exists as a statement, like plain assignment. | decided |
@@ -216,6 +219,9 @@ The goal is to let users rewrite a Python codebase in Geode one piece at a time.
 | O19 | Struct inheritance: none, single, or only from Python classes (needed for custom exceptions, Django models, pydantic)? | Left for later. |
 | O21 | `const` fields, and frozen structs: a mutable struct can't be hashed, so it can't go in a `Set` or be a mapping key. Freeze a struct automatically when all its fields are `const`? | |
 | O23 | What structs compile into: a Python `@dataclass` (with `kw_only=True` and `__match_args__` for patterns), a plain class, or something else. | Left open for now. |
+| O24 | The type of a partial: a dedicated `Partial` type, `Callable[[str], Nothing]` as in Python, or a function type `fn(str) -> Nothing`? | All three are used in `examples/example.geo`. |
+| O27 | Import syntax: can a single function be imported with a dotted path (`import geode.std.ops.any_of`), or is there a `from ... import` form? | O5 covers only the lookup order. |
+| O28 | Exceptions: how Geode raises and catches errors (`raise`, `try`), and how that relates to `Result` (O2). | Not designed yet. |
 | O9 | Confirm the remaining assumed decisions above. | The newline rule (D4.5, D4.6) is confirmed. |
 | O13 | `Nothing` details: the default operator (such as `??`), the accept-the-error form (such as `.expect("msg")`), the stdlib name for passing `None` to Python, and how to make a variable absent without a value (a statement such as `clear x`). Bare `return` (D12.9) and declarations without an initializer (D6.8) are decided. | `Nothing` is decided (D12). Python's `or` doesn't work as a default, because it also replaces `0`, `""` and `[]`. |
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | |
@@ -270,6 +276,9 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] `if`, `match` and blocks are parsed as statements; using one as a value is an error (D5.2)
 - [ ] Explicit `return` (D5.1)
 - [ ] `fn` declarations and `fn(...) -> T` function types (D5.3)
+- [ ] A function with a path that reaches its end without `return` is an error, including `-> Nothing` functions; `NoReturn` functions are exempt (D5.7)
+- [ ] The path check handles `if`/`else`, exhaustive `match` and calls to `NoReturn` functions (D5.9)
+- [ ] `for` and `loop`, with `break` and `continue`; `while` is not a keyword (D5.8)
 - [ ] An anonymous `fn` literal is an error (D5.4)
 - [ ] A nested function declaration is an error (D5.6)
 - [ ] `match` with Rust-style arms, each with a block body (D14.1, D14.2)

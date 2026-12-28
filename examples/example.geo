@@ -1,8 +1,11 @@
 // Geode syntax proposals
 //
-// Every variant below follows the decisions in docs/design.md.
-// Variants only differ where a question is still open.
-// This file is a proposal sheet, not a runnable program: it mixes variants.
+// Every example below follows the decisions in docs/design.md.
+// Where the same code is shown more than once, the versions are either
+// alternatives for an open question (marked "open") or different valid
+// ways to write the same thing.
+// This file is a proposal sheet, not a runnable program: it mixes versions
+// and redeclares names between them.
 // Comments use // or /* ... */ (D4.9, D4.12).
 
 
@@ -40,6 +43,7 @@ fn describe(big: bool) -> Nothing {
     if big { let word: str = "large"; print(word) } else { let word: str = "small"; print(word) }
     for s: int in scores { print(s) }
     for s: int in scores { print(s * 2) }    // fine: the first loop has ended
+    return
 }
 
 // Multi-line collections: line breaks inside [ ] are ignored (D4.7)
@@ -63,7 +67,6 @@ fn grade(score: int) -> str {
     }
     return "C"
 }
-
 
 
 // ==========================================================================
@@ -98,24 +101,26 @@ fn find_user(name: str) -> User or Nothing {
 
 
 // ==========================================================================
-// 4. Partials                          (D9)
+// 4. Partials                          (D9; open: O24 partial type)
 // ==========================================================================
 
+// A `-> Nothing` function ends with a bare `return` too (D5.7)
 fn log(level: str, message: str) -> Nothing {
     print("[" + level + "] " + message)
+    return
 }
 
-// Variant A: a dedicated `Partial` type
+// Variant A for O24: a dedicated `Partial` type
 let warn: Partial = log|"warn"|
 warn("disk almost full")                  // log("warn", "disk almost full")
 
 let report: Partial = log|"info", "done"|
 report()                                  // deferred call: log("info", "done")
 
-// Variant B: typed as a callable, Python style
+// Variant B for O24: typed as a callable, Python style
 let warn: Callable[[str], Nothing] = log|"warn"|
 
-// Variant C: typed with a function type, Rust style
+// Variant C for O24: typed with a function type, Rust style
 let warn: fn(str) -> Nothing = log|"warn"|
 
 // Arguments are evaluated now, the call happens later (D9.5)
@@ -129,46 +134,39 @@ let twice: Partial = repeat|(log|"warn"|), 2|
 
 
 // ==========================================================================
-// 5. Reading until the end            (D6.3: no assignment in conditions)
+// 5. Loops                             (D5.8, D6.3; open: O18 `is`)
 // ==========================================================================
 
-// Variant A: `loop` with `break`
+// `loop` runs until `break`: the only open-ended loop (D5.8)
 loop {
     let line: str or Nothing = read_line()
-    if line is Nothing { break }
+    if line is Nothing { break }                // `is Nothing` is open (O18)
     process(line)
 }
 
-// Variant B: iterate instead of reading by hand
+// `for` runs once per element
 for line: str in lines(file) {
     process(line)
 }
 
-// Variant C: `while`, reading before the loop and at the end of each pass
-let line: str or Nothing = read_line()
-while line is not Nothing {
-    process(line)
-    line = read_line()
-}
-
 
 // ==========================================================================
-// 6. Python interop and `|` replacements    (D3, D10)
+// 6. Python interop and `|` replacements    (D3, D10; open: O27 import syntax)
 // ==========================================================================
 
 import pandas as pd
-import geode.std.ops.any_of
+import geode.std.ops.any_of                  // importing one function: open (O27)
 import geode.std.ops.bit_or as bool_mask
 
 let people: pd.DataFrame = pd.read_csv("people.csv")
 
-// Variant A: variadic helper
+// Version A: variadic helper
 let mask: pd.Series = any_of(people["age"] > 65, people["age"] < 18)
 
-// Variant B: two-argument operator function under a local name
+// Version B: two-argument operator function under a local name
 let mask: pd.Series = bool_mask(people["age"] > 65, people["age"] < 18)
 
-// Variant C: build the mask over several lines (line breaks ignored in ( ))
+// Version C: build the mask over several lines (line breaks ignored in ( ))
 let mask: pd.Series = any_of(
     people["age"] > 65,
     people["age"] < 18,
@@ -194,7 +192,10 @@ a += b
 let a: int = 1; let b: int = 2; a += b
 
 // Several statements in a single-line block
-if done { count += 1; return count }
+fn bump(done: bool, count: int) -> int {
+    if done { count += 1; return count }
+    return count
+}
 
 // Long expressions continue after an operator at the end of the line (D4.6)
 let sum: int = first_value + second_value +
@@ -202,7 +203,7 @@ let sum: int = first_value + second_value +
 
 
 // ==========================================================================
-// 8a. Structs                          (D15; open: O19, O21, O23)
+// 8. Structs                           (D15; open: O19, O21, O23)
 // ==========================================================================
 
 struct Point {
@@ -237,11 +238,12 @@ type Shape = Circle or Rect
 
 
 // ==========================================================================
-// 8. Pattern matching                  (D14)
+// 9. Pattern matching                  (D14)
 // ==========================================================================
 
 // Rust-style arms; each arm is a block, because `match` is a statement (D5.2).
 // Pattern bindings (`r`, `w`, `h`) get their types from the pattern (D8.6).
+// Every arm returns, so every path returns and no final `return` is needed (D5.7).
 fn area(shape: Shape) -> float {
     match shape {
         Circle(r) => { return 3.14 * r * r }
@@ -249,10 +251,34 @@ fn area(shape: Shape) -> float {
     }
 }
 
+// With a catch-all arm, `Never` proves the match covers every variant
+// (D12.10). If a new variant is added to `Shape`, the type checker reports it.
+fn perimeter(shape: Shape) -> float {
+    match shape {
+        Circle(r) => { return 2 * 3.14 * r }
+        Rect(w, h) => { return 2 * (w + h) }
+        other => { assert_never(other) }     // assert_never(value: Never) -> NoReturn
+    }
+}
 
 
 // ==========================================================================
-// 9. Callbacks without closures       (D5.4, D5.5, D10.9)
+// 10. Functions that never return      (D12.11 to D12.13; open: O28)
+// ==========================================================================
+
+import sys
+
+// `NoReturn` marks a function that never finishes normally (D12.11).
+// How Geode raises its own errors is still open (O28); this one calls Python.
+fn fail(message: str) -> NoReturn {
+    print(message)
+    sys.exit(1)
+}
+// If a `NoReturn` function can return, that's an error (D12.13)
+
+
+// ==========================================================================
+// 11. Callbacks without closures      (D5.4, D5.5, D10.9)
 // ==========================================================================
 
 // A named function plus a partial replaces a closure
@@ -261,7 +287,7 @@ fn above(threshold: int, x: int) -> bool {
 }
 
 let threshold: int = 10
-let big: List[int] = list(filter(above|threshold|, scores))
+let big_scores: List[int] = list(filter(above|threshold|, scores))
 
 // Short lambdas come from the stdlib helpers
 let doubled: List[int] = list(map(mul|2|, scores))
@@ -284,7 +310,7 @@ fn logged(func: fn(int) -> int) -> fn(int) -> int {
 
 
 // ==========================================================================
-// 10. Not allowed (each line is an error)
+// 12. Not allowed (each line is an error)
 // ==========================================================================
 
 // a = b = 0                   chained assignment (D6.2)
@@ -295,12 +321,31 @@ fn logged(func: fn(int) -> int) -> fn(int) -> int {
 // fn grade(...) twice          two functions with the same name (D13.8)
 // let p: Point = Point(3.0, 4.0)   positional construction (D15.3)
 // let f: fn(int) -> int = fn(x: int) -> int { return x }   no anonymous functions (D5.4)
-// fn outer() -> Nothing { fn inner() -> Nothing { } }     no nested functions (D5.6)
+// fn outer() -> Nothing { fn inner() -> Nothing { return } }   no nested functions (D5.6)
 // let g: str = if a { "A" } else { "B" }   `if` doesn't produce a value (D5.2)
+// while running { ... }       there's no `while`; use `for` or `loop` (D5.8)
 // let flags: int = a | b      `|` is not an operator (D10.1)
 // (`&`, `^`, `~`, `<<` and `>>` are operators: let low: int = flags & 0xFF)
 // let f: Partial = log||      same as `log` (D9.2)
+// fn g() -> int { if a { return 1 } }  can end without `return` (D5.7)
+// fn h() -> Nothing { print("x") }      needs a final bare `return` (D5.7)
 // fn f() -> int
 // {                           `{` must be on the same line (D4.6)
 //     return 1
 // }
+// let x: str or Nothing = Nothing      `Nothing` is not a value (D12.1)
+// fn stop() -> Never { ... }           use `-> NoReturn` (D12.12)
+// Circle(r: float) => { ... }          pattern bindings have no type (D8.6)
+// on_x_axis(x=2.0, y=5.0)              `y` is already bound by the partial (D9.8)
+// /* outer /* inner */ ... end of file  unclosed `/*`, reported at the outer `/*` (D4.13)
+
+
+// ==========================================================================
+// 13. Warnings
+// ==========================================================================
+
+// let tags: Set[str] = ["a", "a"]      duplicate element in a Set literal (D11.1)
+// repeat|(log|"warn"|), 2|             nested partial (D9.4)
+// return
+//     compute_value()                  unreachable code after `return`; the
+//                                      bare `return` returns absence (D4.11)
