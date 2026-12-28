@@ -55,8 +55,35 @@ let matrix: List[List[int]] = [
 
 
 // ==========================================================================
-// 2. Functions and `if`               (D5.3)
+// 2. Functions and `if`               (D5.3, D5.10 to D5.18)
 // ==========================================================================
+
+// Default parameter values work as in Python (D5.10)
+fn greet(name: str, greeting: str = "Hello") -> Nothing {
+    print(greeting + ", " + name)
+    return
+}
+
+// `= ...` marks a default in a function type; the shorter type fits too (D5.17, D5.18)
+let full: fn(name: str, greeting: str = ...) -> Nothing = greet
+let short: fn(name: str) -> Nothing = greet
+
+let ok: bool = True                       // booleans are True and False (D17.1)
+let quote: str = "She said \"hi\"\n"       // escapes (D17.3)
+
+// `/` and `*` mark positional-only and keyword-only parameters (D5.11)
+fn clamp(value: float, /, low: float, high: float, *, strict: bool = False) -> float {
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+
+// A mutable default uses the `MISSING` sentinel and a guard at the start (D5.13, D5.14)
+fn add(item: int, items: List[int] or Missing = MISSING) -> List[int] {
+    if items is Missing { items = [] }
+    items.append(item)
+    return items
+}
 
 // Functions are declared with `fn`
 fn grade(score: int) -> str {
@@ -101,7 +128,7 @@ fn find_user(name: str) -> User or Nothing {
 
 
 // ==========================================================================
-// 4. Partials                          (D9; open: O24 partial type)
+// 4. Partials                          (D9)
 // ==========================================================================
 
 // A `-> Nothing` function ends with a bare `return` too (D5.7)
@@ -110,27 +137,21 @@ fn log(level: str, message: str) -> Nothing {
     return
 }
 
-// Variant A for O24: a dedicated `Partial` type
-let warn: Partial = log|"warn"|
+// A partial has a function type: the parameters still open, then the result (D9.9)
+let warn: fn(message: str) -> Nothing = log|"warn"|
 warn("disk almost full")                  // log("warn", "disk almost full")
 
-let report: Partial = log|"info", "done"|
+let report: fn() -> Nothing = log|"info", "done"|
 report()                                  // deferred call: log("info", "done")
 
-// Variant B for O24: typed as a callable, Python style
-let warn: Callable[[str], Nothing] = log|"warn"|
-
-// Variant C for O24: typed with a function type, Rust style
-let warn: fn(str) -> Nothing = log|"warn"|
-
 // Arguments are evaluated now, the call happens later (D9.5)
-let stamp: Partial = log|"info", now()|   // now() runs here, log runs later
+let stamp: fn() -> Nothing = log|"info", now()|   // now() runs here, log runs later
 
 // Partials work after any expression, like a call
-let shout: Partial = logger.write|"ERROR"|
+let shout: fn(text: str) -> Nothing = logger.write|"ERROR"|
 
 // Nested partials: allowed only in parentheses, and they warn (D9.3, D9.4)
-let twice: Partial = repeat|(log|"warn"|), 2|
+let twice: fn() -> Nothing = repeat|(log|"warn"|), 2|
 
 
 // ==========================================================================
@@ -151,12 +172,16 @@ for line: str in lines(file) {
 
 
 // ==========================================================================
-// 6. Python interop and `|` replacements    (D3, D10; open: O27 import syntax)
+// 6. Python interop and `|` replacements    (D3, D10, D18)
 // ==========================================================================
 
-import pandas as pd
-import geode.std.ops.any_of                  // importing one function: open (O27)
-import geode.std.ops.bit_or as bool_mask
+use pandas as pd                             // `use` binds the last part (D18.1, D18.3)
+use operator.attrgetter
+use geode.std.ops.(any_of, mul, bit_or as bool_mask)    // a group (D18.4)
+use geode.std.ops.(
+    all_of,
+    floor_div
+)                                            // groups may span lines (D4.7)
 
 let people: pd.DataFrame = pd.read_csv("people.csv")
 
@@ -203,7 +228,7 @@ let sum: int = first_value + second_value +
 
 
 // ==========================================================================
-// 8. Structs                           (D15; open: O19, O21, O23)
+// 8. Structs                           (D15; open: O21, O23)
 // ==========================================================================
 
 struct Point {
@@ -217,10 +242,26 @@ struct Point {
 
 let p: Point = Point(x=3.0, y=4.0)       // keyword arguments only (D15.3)
 p.x = 6.0                                 // fields are mutable (D15.5)
+// p.x = "6"                              error: fields are strict about types (D15.11)
+// Point(x="3.0")                         error: values are never converted (D15.11)
 let distance: float = p.length()
 
+// Structs compare their fields by default (D15.19)
+let same_point: bool = Point(x=1.0, y=2.0) == Point(x=1.0, y=2.0)   // True
+
+// A struct may replace the default with its own `__eq__` (D15.20 to D15.22)
+struct Version {
+    major: int
+    minor: int
+    label: str
+
+    fn __eq__(self, other: Version) -> bool {      // ignores `label`
+        return self.major == other.major and self.minor == other.minor
+    }
+}
+
 // Partials with keyword arguments work on structs too (D9.7)
-let on_x_axis: Partial = Point|y=0.0|
+let on_x_axis: fn(*, x: float) -> Point = Point|y=0.0|   // `*`: x is keyword-only (D5.11)
 let q: Point = on_x_axis(x=2.0)
 
 struct Circle {
@@ -230,6 +271,20 @@ struct Circle {
 struct Rect {
     w: float
     h: float
+}
+
+// Single inheritance from a struct or a Python class (D15.9, D15.10)
+struct Point3D extends Point {
+    z: float = 0.0
+
+    fn length(self) -> float {             // overrides Point.length (D15.13)
+        let flat: float = super().length()
+        return (flat ** 2 + self.z ** 2) ** 0.5
+    }
+}
+
+struct NotFound extends Exception {       // a Python base class
+    name: str
 }
 
 // A type with variants is a union of structs (D15.7)
@@ -263,16 +318,114 @@ fn perimeter(shape: Shape) -> float {
 
 
 // ==========================================================================
-// 10. Functions that never return      (D12.11 to D12.13; open: O28)
+// 10. Errors and cleanup               (D16)
 // ==========================================================================
 
-import sys
+struct ParseError extends Exception {
+    text: str
+}
 
-// `NoReturn` marks a function that never finishes normally (D12.11).
-// How Geode raises its own errors is still open (O28); this one calls Python.
-fn fail(message: str) -> NoReturn {
-    print(message)
-    sys.exit(1)
+// A function lists only the errors it raises itself, after `raises` (D16.3, D16.4)
+fn parse_age(text: str) -> int or raises ParseError {
+    if not text.isdigit() { raise ParseError(text=text) }
+    return int(text)
+}
+
+// Errors from calls propagate without being listed (D16.1, D16.3)
+fn load_age(raw: str) -> int {
+    return parse_age(raw)
+}
+
+// Several errors after one `raises`; everything after it is an error type (D16.4)
+fn read_config(path: str) -> Config or Nothing or raises ParseError or OSError {
+    if not exists(path) { return }
+    let text: str = read_text(path)
+    if text == "" { raise ParseError(text=text) }
+    return parse_config(text)
+}
+
+// Typed `catch` clauses, tried in order; uncaught errors keep propagating (D16.7)
+fn safe_age(raw: str) -> int {
+    try {
+        return parse_age(raw)
+    } catch err: ParseError {
+        print("bad age: " + err.text)
+        return 0
+    } catch _: ValueError or TypeError {        // `_`: the error isn't used (D16.10)
+        return -1
+    }
+}
+
+// A long list of error types goes in a union alias (D15.7, D16.8)
+type InputError = ParseError or ValueError or TypeError
+
+// Taking an error apart is an explicit `match` inside the block (D16.9)
+fn describe_error(raw: str) -> int {
+    try {
+        return parse_age(raw)
+    } catch err: InputError {
+        match err {
+            ParseError(text) => { print("bad age: " + text) }
+            ValueError() => { print("bad value") }
+            TypeError() => { print("wrong type") }
+        }
+        return 0
+    }
+}
+
+// Re-raising must be listed too (D16.11)
+fn logged_parse(raw: str) -> int or raises ParseError {
+    try {
+        return parse_age(raw)
+    } catch err: ParseError {
+        print("failed: " + err.text)
+        raise err
+    }
+}
+
+// Cleanup uses `with`; there's no `finally` (D16.15, D16.17)
+fn first_line(path: str) -> str {
+    with f: TextIO = open(path) {           // the file closes when the block ends
+        return f.readline()
+    }
+}
+
+// Several resources in one `with`, separated by commas (D16.16)
+fn copy_file(a: str, b: str) -> Nothing {
+    with src: TextIO = open(a), dst: TextIO = open(b, "w") {
+        dst.write(src.read())
+    }
+    return
+}
+
+// Over several lines, the list goes in parentheses (D4.7, D16.16)
+fn count_rows(path: str) -> int {
+    with (
+        conn: Connection = sqlite3.connect(path),
+        cur: Cursor = conn.cursor()             // a later resource may use an earlier one
+    ) {
+        cur.execute("SELECT COUNT(*) FROM rows")
+        return cur.fetchone()[0]
+    }
+}
+
+// A function may hand a resource to its caller without `with`: it returns it
+fn open_log(path: str) -> TextIO {
+    return open(path, "a")
+}
+
+// A one-off cleanup step goes on an ExitStack (D16.17)
+fn with_connection(conn: Connection) -> Nothing {
+    with stack: ExitStack = ExitStack() {
+        stack.callback(conn.close)          // a bound method: no closure needed
+        conn.send("hello")
+    }
+    return
+}
+
+// `NoReturn` functions may raise: they never finish normally (D12.11, D16.5)
+fn fail(message: str) -> NoReturn or raises RuntimeError {
+    raise RuntimeError(message)
 }
 // If a `NoReturn` function can return, that's an error (D12.13)
 
@@ -299,12 +452,12 @@ for i: int in range(3) {
 }
 
 // A decorator: the wrapper is a named function, bound with a partial
-fn logged_call(func: fn(int) -> int, x: int) -> int {
+fn logged_call(func: fn(x: int) -> int, x: int) -> int {
     print("calling with " + str(x))
     return func(x)
 }
 
-fn logged(func: fn(int) -> int) -> fn(int) -> int {
+fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
     return logged_call|func|
 }
 
@@ -315,18 +468,41 @@ fn logged(func: fn(int) -> int) -> fn(int) -> int {
 
 // a = b = 0                   chained assignment (D6.2)
 // if x = 5 { ... }            assignment in a condition; did you mean ==? (D6.3, D6.4)
-// print(x = 5)                assignment inside an expression (D6.1)
+// let y: int = (x = 5)        assignment inside an expression (D6.1)
+// print(x = 5)                keyword argument `x`, which `print` doesn't take (D6.12, D6.13)
+// if a < b < c { }            chained comparison; write `a < b and b < c` (D10.11)
+// if items { }                not a `bool`; write `if bool(items) { }` (D10.12)
+// let q: int = a // b         `//` starts a comment; use `floor_div(a, b)` (D10.10)
+// let s: str = 'text'         single quotes; use "text" (D17.2)
+// import pandas               use `use`: it binds the last part of the path (D18.8)
+// if count == "1" { }          comparing incompatible types (D10.15)
+// if True == 1 { }            `bool` doesn't compare with `int` (D10.15)
+// if a is b { }               `is` needs a type on the right; use `geode.std.same(a, b)` for identity (D10.13, D10.14)
+// Point(x=1.0) == Point3D(x=1.0)   different struct types (D15.19)
+// fn __add__(self, other: Point) -> Point { ... }   only `__eq__` is supported for now (D15.22)
+// use geode.std.ops.*         no glob imports (D18.7)
+// fn f() -> int or raises KeyError { return 1 }   `KeyError` is never raised (D16.20)
+// } 
+//   else { }                 `else` must be on the same line as `}` (D4.14)
 // let n = 5                   missing type (D8.1)
 // let label: str               no value, and the type has no `or Nothing` (D6.9)
 // fn grade(...) twice          two functions with the same name (D13.8)
 // let p: Point = Point(3.0, 4.0)   positional construction (D15.3)
-// let f: fn(int) -> int = fn(x: int) -> int { return x }   no anonymous functions (D5.4)
+// let f: fn(x: int) -> int = fn(x: int) -> int { return x }   no anonymous functions (D5.4)
+// let f: fn(int) -> int = double        function types name every parameter (D5.12)
+// fn add(xs: List[int] = []) -> ...     mutable default; use `MISSING` and a guard (D5.13, D5.14)
+// let s: str = "\d+"                    unknown escape `\d` (D17.4)
+// fn f(xs: List[int] or Missing = MISSING) -> int { return len(xs) }   `xs` used before it's replaced (D5.15)
+// fn f() -> int { raise ValueError("x") }   `ValueError` isn't listed after `raises` (D16.3)
+// fn f() -> int or raises ParseError or int   only error types after `raises` (D16.4)
+// let x: int or raises ValueError       `raises` only in return types (D16.4)
+// try { ... } finally { ... }          no `finally`: use `with`, or an ExitStack for one-off cleanup (D16.17)
 // fn outer() -> Nothing { fn inner() -> Nothing { return } }   no nested functions (D5.6)
 // let g: str = if a { "A" } else { "B" }   `if` doesn't produce a value (D5.2)
 // while running { ... }       there's no `while`; use `for` or `loop` (D5.8)
 // let flags: int = a | b      `|` is not an operator (D10.1)
 // (`&`, `^`, `~`, `<<` and `>>` are operators: let low: int = flags & 0xFF)
-// let f: Partial = log||      same as `log` (D9.2)
+// let f: fn(level: str, message: str) -> Nothing = log||   same as `log` (D9.2)
 // fn g() -> int { if a { return 1 } }  can end without `return` (D5.7)
 // fn h() -> Nothing { print("x") }      needs a final bare `return` (D5.7)
 // fn f() -> int
@@ -346,6 +522,8 @@ fn logged(func: fn(int) -> int) -> fn(int) -> int {
 
 // let tags: Set[str] = ["a", "a"]      duplicate element in a Set literal (D11.1)
 // repeat|(log|"warn"|), 2|             nested partial (D9.4)
+// catch e: Exception { } catch e: ValueError { }   the second clause can never run (D16.12)
+// let f: TextIO = open(path)           use `with`: `open()` creates a resource that isn't closed (D16.18)
 // return
 //     compute_value()                  unreachable code after `return`; the
 //                                      bare `return` returns absence (D4.11)
