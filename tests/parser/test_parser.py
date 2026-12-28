@@ -553,3 +553,11 @@ def test_keyword_as_name_is_an_error():
 def test_syntax_error_has_location():
     diagnostic = error("let x: int = 1\nlet y: int = )")
     assert diagnostic.format().startswith("test.geo:2:14: error:")
+
+
+def test_match_guards_are_not_supported():
+    # D14.7
+    assert (
+        error("match x {\n    n if n > 1 => { a() }\n}").message
+        == "expected `=>`, found `if`"
+    )

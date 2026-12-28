@@ -249,6 +249,7 @@ class Parser:
         if (
             token.kind is K.LBRACE
             and self.pos > 0
+            and self.previous.kind is not K.TERMINATOR
             and token.span.line != self.previous.span.line
         ):
             raise self.error(
@@ -470,7 +471,11 @@ class Parser:
                 self.peek().span,
                 "a line break before `{` ends the statement (D4.6); move the `{` up",
             )
-        if token.kind is K.LBRACE and token.span.line != self.previous.span.line:
+        if (
+            token.kind is K.LBRACE
+            and self.previous.kind is not K.TERMINATOR
+            and token.span.line != self.previous.span.line
+        ):
             raise self.error(
                 f"the `{{` of {owner} must be on the same line",
                 token.span,

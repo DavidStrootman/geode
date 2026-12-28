@@ -418,3 +418,27 @@ def test_super_only_in_methods():
         error("fn f() -> Nothing {\n    super()\n    return\n}").message
         == "`super()` only works inside a method (D15.13)"
     )
+
+
+def test_bare_block_has_its_own_scope():
+    # D4.20
+    assert_clean(
+        "{\n    let x: int = 1\n    print(x)\n}\n{\n    let x: int = 2\n    print(x)\n}"
+    )
+    assert (
+        error("{\n    let x: int = 1\n}\nprint(x)").message == "`x` is not defined here"
+    )
+
+
+def test_top_level_blocks_cannot_shadow_module_names():
+    # D13.12
+    diagnostic = error("let x: int = 1\nif True {\n    let x: int = 2\n}")
+    assert diagnostic.message.startswith("`x` shadows the module-level variable")
+    assert_clean("if True { let y: int = 1 } else { let y: int = 2 }")
+
+
+def test_left_out_builtins():
+    # D19.1
+    for name in ("isinstance", "getattr", "eval", "globals"):
+        assert error(f"print({name})").message == f"`{name}` is not defined"
+    assert_clean("print(len([1]), sorted([2, 1]), divmod(7, 2), hex(255))")
