@@ -15,9 +15,11 @@ EXPECTED = Path(__file__).parent / "expected"
 FAILING: dict[str, str] = {}
 
 
-def run_geo(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
+def run_geo(
+    *args: str, cwd: Path = ROOT, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run `python -m geode`, which is what the `geo` script runs."""
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **(env or {})}
     return subprocess.run(
         [sys.executable, "-m", "geode", *args],
         capture_output=True,
