@@ -64,7 +64,7 @@ def run_source(
 def run_file(
     path: str, on_warning: WarningHandler | None = print_warning
 ) -> types.ModuleType:
-    """Run a `.geo` file as the main program (D17.6)."""
+    """Run a `.geo` file as the main program (D18.20)."""
     source = Source.from_file(path)
     module = types.ModuleType("__main__")
     module.__file__ = path

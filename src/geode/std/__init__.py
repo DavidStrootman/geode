@@ -2,3 +2,13 @@
 
 Written in Python for now; modules can be ported to Geode later.
 """
+
+from __future__ import annotations
+
+
+def same(a: object, b: object) -> bool:
+    """Whether `a` and `b` are the same object: Python's `a is b` (D10.14)."""
+    return a is b
+
+
+__all__ = ["same"]

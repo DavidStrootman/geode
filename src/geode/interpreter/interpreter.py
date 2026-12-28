@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import operator
 import sys
@@ -13,7 +14,9 @@ from typing import Any, assert_never
 from geode import builtins
 from geode.analysis import Analysis, BindingKind
 from geode.analysis.resolver import What
-from geode.diagnostics import GeodeRuntimeError, GeodeTypeError
+from geode.builtins import MISSING, Missing
+from geode.diagnostics import GeodeError, GeodeRuntimeError, GeodeTypeError
+from geode.interpreter import equality
 from geode.interpreter import types as rt
 from geode.interpreter.runtime import (
     GeodeFunction,
@@ -67,7 +70,6 @@ _PRIMITIVES: dict[str, type] = {
     "float": float,
     "str": str,
     "bool": bool,
-    "bytes": bytes,
 }
 
 _BUILTIN_VALUES = builtins.builtin_values()
@@ -146,7 +148,7 @@ class Interpreter:
 
     def run(self) -> None:
         module = self.analysis.module
-        # `fn`, `struct` and `type` are hoisted (D5.17).
+        # `fn`, `struct` and `type` are hoisted (D5.27).
         for stmt in module.body:
             match stmt:
                 case ast.FnDecl():
@@ -251,6 +253,8 @@ class Interpreter:
                     return rt.NothingT()
                 case "Never" | "NoReturn":
                     return rt.NeverT(name)
+                case "Missing":
+                    return rt.ClassT(Missing, "Missing")
                 case _ if name in _PRIMITIVES:
                     return rt.ClassT(_PRIMITIVES[name], name)
                 case _:
@@ -273,6 +277,9 @@ class Interpreter:
                 )
             return self._resolve_type(value.decl.type, aliases_seen | {value.decl.name})
         if isinstance(value, type):
+            if value.__module__ == "typing":
+                # Static-only classes such as `typing.TextIO` (D8.17).
+                return rt.TypingT(t.name)
             return rt.ClassT(value, t.name)
         raise GeodeRuntimeError(f"`{t.name}` is not a type", t.span)
 
@@ -302,31 +309,7 @@ class Interpreter:
     ) -> object:
         decl = fn.decl
         params = decl.params
-        if len(args) > len(params):
-            raise GeodeRuntimeError(
-                f"`{fn.__qualname__}` takes {len(params)} argument(s), but {len(args)} were given",
-                decl.name_span,
-            )
-        values: dict[str, object] = {}
-        for param, value in zip(params, args, strict=False):
-            values[param.name] = value
-        names = {param.name for param in params}
-        for name, value in kwargs.items():
-            if name not in names:
-                raise GeodeRuntimeError(
-                    f"`{fn.__qualname__}` has no parameter `{name}`", decl.name_span
-                )
-            if name in values:
-                raise GeodeRuntimeError(
-                    f"`{fn.__qualname__}` got two values for parameter `{name}`",
-                    decl.name_span,
-                )
-            values[name] = value
-        if len(values) != len(params):
-            missing = ", ".join(f"`{p.name}`" for p in params if p.name not in values)
-            raise GeodeRuntimeError(
-                f"`{fn.__qualname__}` is missing argument(s): {missing}", decl.name_span
-            )
+        values = self.bind_arguments(fn, args, kwargs)
         for param, param_type in zip(params, fn.param_types, strict=True):
             if param_type is not None:
                 self.check(
@@ -374,6 +357,54 @@ class Interpreter:
         """A struct field default, evaluated for each new struct (D15.12)."""
         return self.eval(expr, Frame(self.globals, "<default>"), t)
 
+    def bind_arguments(
+        self, fn: GeodeFunction, args: tuple[object, ...], kwargs: dict[str, object]
+    ) -> dict[str, object]:
+        """Match arguments to parameters, with defaults and the `/` and `*` markers (D5.10, D5.11)."""
+        decl = fn.decl
+        name = fn.__qualname__
+        capable = [p for p in decl.params if p.kind is not ast.ParamKind.KEYWORD_ONLY]
+        if len(args) > len(capable):
+            raise GeodeRuntimeError(
+                f"`{name}` takes {len(capable)} positional argument(s), but {len(args)} were given",
+                decl.name_span,
+            )
+        values: dict[str, object] = {}
+        for param, value in zip(capable, args, strict=False):
+            values[param.name] = value
+        by_name = {param.name: param for param in decl.params}
+        for key, value in kwargs.items():
+            param = by_name.get(key)
+            if param is None:
+                raise GeodeRuntimeError(
+                    f"`{name}` has no parameter `{key}`", decl.name_span, "(D6.13)"
+                )
+            if param.kind is ast.ParamKind.POSITIONAL_ONLY:
+                raise GeodeRuntimeError(
+                    f"parameter `{key}` of `{name}` is positional-only",
+                    decl.name_span,
+                    "(D5.11)",
+                )
+            if key in values:
+                raise GeodeRuntimeError(
+                    f"`{name}` got two values for parameter `{key}`", decl.name_span
+                )
+            values[key] = value
+        missing: list[str] = []
+        for param in decl.params:
+            if param.name in values:
+                continue
+            if param.default is None:
+                missing.append(param.name)
+            else:
+                values[param.name] = default_value(param.default)
+        if missing:
+            listed = ", ".join(f"`{m}`" for m in missing)
+            raise GeodeRuntimeError(
+                f"`{name}` is missing argument(s): {listed}", decl.name_span
+            )
+        return {param.name: values[param.name] for param in decl.params}
+
     def expected_args(
         self, func: object
     ) -> tuple[list[rt.RtType | None], dict[str, rt.RtType]]:
@@ -391,14 +422,18 @@ class Interpreter:
             else:
                 break
         if isinstance(func, GeodeFunction):
-            params = func.decl.params
-            param_types = func.param_types
+            pairs = list(zip(func.decl.params, func.param_types, strict=True))
+            positional = [
+                t for p, t in pairs if p.kind is not ast.ParamKind.KEYWORD_ONLY
+            ]
             by_name = {
                 p.name: t
-                for p, t in zip(params, param_types, strict=True)
-                if t is not None and p.name not in bound
+                for p, t in pairs
+                if t is not None
+                and p.name not in bound
+                and p.kind is not ast.ParamKind.POSITIONAL_ONLY
             }
-            return list(param_types[offset:]), by_name
+            return positional[offset:], by_name
         info = struct_info(func)
         if info is not None:
             return [], {
@@ -482,14 +517,19 @@ class Interpreter:
                 raise GeodeRuntimeError(
                     f"`raise` needs an exception, not {rt.describe_value(exc)}",
                     value.span,
-                    'for example `raise ValueError("message")` (D18.1)',
+                    'for example `raise ValueError("message")` (D16.1)',
                 )
             case ast.Match():
                 self.exec_match(stmt, frame)
             case ast.BlockStmt(block=block):
                 self.exec_block(block.stmts, frame)
-            case ast.Import():
-                self.globals[stmt.bound_name] = self.do_import(stmt)
+            case ast.Use(items=items):
+                for item in items:
+                    self.globals[item.bound_name] = self.do_use(item)
+            case ast.Try():
+                self.exec_try(stmt, frame)
+            case ast.With():
+                self.exec_with(stmt, frame)
             case ast.StructDecl(name=name):
                 if name not in self.created_structs:
                     self.create_struct(name, hoisting=False)
@@ -514,7 +554,7 @@ class Interpreter:
             raise GeodeTypeError(
                 f"{what} must be a `bool`, but it is {rt.describe_value(value)}",
                 expr.span,
-                "write the test explicitly, for example `len(xs) > 0` (D10.15)",
+                "write the test explicitly, for example `len(xs) > 0` (D10.12)",
             )
         return value
 
@@ -644,30 +684,89 @@ class Interpreter:
             value = getattr(value, part)
         return value
 
-    def do_import(self, stmt: ast.Import) -> object:
-        """`import a.b.c` gives module `a.b.c`, or the name `c` in module `a.b` (D17.1)."""
-        fullname = ".".join(stmt.path)
+    def do_use(self, item: ast.UseItem) -> object:
+        """`use a.b.c` gives the name `c` in module `a.b`, or else the submodule (D18.2, D18.6)."""
         try:
-            return importlib.import_module(fullname)
-        except ModuleNotFoundError as exc:
-            if len(stmt.path) == 1 or exc.name != fullname:
-                raise GeodeRuntimeError(
-                    f"no module named `{exc.name}`", stmt.span
-                ) from None
-        parent_name = ".".join(stmt.path[:-1])
-        try:
+            if item.module_only or len(item.path) == 1:
+                return importlib.import_module(".".join(item.path))
+            parent_name = ".".join(item.path[:-1])
             parent = importlib.import_module(parent_name)
+            last = item.path[-1]
+            if hasattr(parent, last):
+                return getattr(parent, last)
+            try:
+                return importlib.import_module(".".join(item.path))
+            except ModuleNotFoundError as exc:
+                if exc.name != ".".join(item.path):
+                    raise
+                raise GeodeRuntimeError(
+                    f"module `{parent_name}` has no name or submodule `{last}`",
+                    item.span,
+                ) from None
         except ModuleNotFoundError as exc:
             raise GeodeRuntimeError(
-                f"no module named `{exc.name}`", stmt.span
+                f"no module named `{exc.name}`", item.span
             ) from None
+        except ImportError as exc:
+            if isinstance(exc, GeodeError):
+                raise GeodeRuntimeError(str(exc), item.span) from None
+            raise
+
+    def exec_try(self, stmt: ast.Try, frame: Frame) -> None:
+        """`try` with typed `catch` clauses, tried in order (D16.7)."""
         try:
-            return getattr(parent, stmt.path[-1])
-        except AttributeError:
-            raise GeodeRuntimeError(
-                f"module `{parent_name}` has no module or name `{stmt.path[-1]}`",
-                stmt.span,
-            ) from None
+            self.exec_block(stmt.body.stmts, frame)
+        except _Signal:
+            raise
+        except BaseException as exc:
+            for clause in stmt.catches:
+                if not rt.matches(exc, self.resolve_type(clause.type)):
+                    continue
+                if clause.name is not None:
+                    frame.vars[clause.name] = exc
+                try:
+                    self.exec_block(clause.body.stmts, frame)
+                finally:
+                    if clause.name is not None:
+                        frame.vars.pop(clause.name, None)
+                return
+            raise
+
+    def exec_with(self, stmt: ast.With, frame: Frame) -> None:
+        """Resources are entered left to right and closed in reverse order (D16.15, D16.16)."""
+        stack = contextlib.ExitStack()
+        bound: list[str] = []
+        try:
+            for item in stmt.items:
+                declared = self.resolve_type(item.type)
+                manager = self.eval(item.value, frame, declared)
+                try:
+                    value = stack.enter_context(manager)
+                except TypeError as exc:
+                    if hasattr(manager, "__enter__"):
+                        raise
+                    raise GeodeTypeError(
+                        f"`with` needs a context manager, not {rt.describe_value(manager)}",
+                        item.value.span,
+                        "a context manager has `__enter__` and `__exit__` (D16.15)",
+                    ) from exc
+                name = item.name if item.name is not None else "_"
+                self.check(value, declared, f"`{name}`", item.value.span)
+                if item.name is not None:
+                    frame.vars[item.name] = value
+                    bound.append(item.name)
+            self.exec_block(stmt.body.stmts, frame)
+        except _Signal:
+            stack.close()
+            raise
+        except BaseException:
+            if not stack.__exit__(*sys.exc_info()):
+                raise
+        else:
+            stack.close()
+        finally:
+            for name in bound:
+                frame.vars.pop(name, None)
 
     # -- assignment --------------------------------------------------------
 
@@ -752,7 +851,14 @@ class Interpreter:
             case ast.Name(name=name):
                 binding = self.names[expr]
                 if binding.kind is BindingKind.LOCAL:
-                    return frame.vars[name]
+                    value = frame.vars[name]
+                    if value is MISSING:
+                        raise GeodeRuntimeError(
+                            f"`{name}` is still `MISSING`: replace it in a guard before using it",
+                            expr.span,
+                            f"for example `if {name} is Missing {{ {name} = [] }}` (D5.19)",
+                        )
+                    return value
                 if binding.kind is BindingKind.MODULE:
                     try:
                         return self.globals[name]
@@ -760,7 +866,7 @@ class Interpreter:
                         raise GeodeRuntimeError(
                             f"`{name}` is used before it is initialized",
                             expr.span,
-                            "module-level code runs from top to bottom (D5.17)",
+                            "module-level code runs from top to bottom (D5.27)",
                         ) from None
                 if binding.what is What.SUPER:
                     return self.super_function(frame, expr.span)
@@ -777,7 +883,12 @@ class Interpreter:
             case ast.BinOp(op=op, left=left, right=right):
                 return _BINARY[op](self.eval(left, frame), self.eval(right, frame))
             case ast.Compare(op=op, left=left, right=right):
-                return _COMPARE[op](self.eval(left, frame), self.eval(right, frame))
+                a, b = self.eval(left, frame), self.eval(right, frame)
+                if op is ast.CompareOp.EQ:
+                    return equality.equal(a, b, expr.span)
+                if op is ast.CompareOp.NE:
+                    return equality.not_equal(a, b, expr.span)
+                return _COMPARE[op](a, b)
             case ast.Logic(op=op, left=left, right=right):
                 word = op.value
                 first = self.condition(left, frame, f"the left operand of `{word}`")
@@ -799,7 +910,16 @@ class Interpreter:
                     case _:
                         assert_never(op)
             case ast.TypeTest(value=value, type=type_, negated=negated):
-                result = rt.matches(self.eval(value, frame), self.resolve_type(type_))
+                if (
+                    isinstance(value, ast.Name)
+                    and self.names[value].kind is BindingKind.LOCAL
+                ):
+                    subject = frame.vars[
+                        value.name
+                    ]  # `p is Missing` may read a MISSING parameter (D5.14)
+                else:
+                    subject = self.eval(value, frame)
+                result = rt.matches(subject, self.resolve_type(type_))
                 return not result if negated else result
             case ast.ListLit():
                 return self.eval_list(expr, frame, expected)
@@ -1011,3 +1131,28 @@ class Interpreter:
             )
             for entry in expr.entries
         }
+
+
+def default_value(expr: ast.Expr) -> object:
+    """A parameter default: an immutable literal (D5.13, D5.30)."""
+    match expr:
+        case (
+            ast.IntLit(value=value)
+            | ast.FloatLit(value=value)
+            | ast.StrLit(value=value)
+            | ast.BoolLit(value=value)
+        ):
+            return value
+        case ast.UnaryOp(
+            op=ast.UnaryOpKind.NEG,
+            operand=ast.IntLit(value=value) | ast.FloatLit(value=value),
+        ):
+            return -value
+        case ast.Name(name="MISSING"):
+            return MISSING
+        case ast.ListLit(elements=elements):
+            return tuple(default_value(element) for element in elements)
+        case _:  # pragma: no cover - rejected by the checker
+            raise GeodeRuntimeError(
+                "a default value must be an immutable literal", expr.span
+            )

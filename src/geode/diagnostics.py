@@ -80,7 +80,7 @@ class GeodeWarning(UserWarning):
 
 
 class GeodeRuntimeError(GeodeError):
-    """An error raised by the interpreter while running a program (D18.4)."""
+    """An error raised by the interpreter while running a program (D16.23)."""
 
     def __init__(
         self, message: str, span: Span | None = None, hint: str | None = None

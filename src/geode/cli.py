@@ -15,7 +15,7 @@ from geode.source import Source
 
 
 def format_runtime_error(exc: BaseException) -> str:
-    """A Geode error report with a traceback of Geode frames (D18.4)."""
+    """A Geode error report with a traceback of Geode frames (D16.23)."""
     trace = geode_trace(exc)
     lines: list[str] = []
     if isinstance(exc, GeodeRuntimeError):

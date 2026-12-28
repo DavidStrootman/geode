@@ -24,6 +24,13 @@ class NeverT:
 
 
 @dataclass(frozen=True, slots=True)
+class TypingT:
+    """A class from `typing` (`TextIO`): only checked for absence at runtime (D8.17)."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
 class ClassT:
     """A builtin type, a struct or a Python class, checked with `isinstance`."""
 
@@ -73,6 +80,7 @@ type RtType = (
     AnyT
     | NothingT
     | NeverT
+    | TypingT
     | ClassT
     | ListT
     | SetT
@@ -91,6 +99,8 @@ def describe(t: RtType) -> str:
     match t:
         case AnyT():
             return "Any"
+        case TypingT(name=name):
+            return name
         case NothingT():
             return "Nothing"
         case NeverT(name=name):
@@ -143,7 +153,7 @@ def matches(value: object, t: RtType) -> bool:
 def mismatch(value: object, t: RtType) -> str | None:
     """None if `value` has type `t`, otherwise why not."""
     match t:
-        case AnyT():
+        case AnyT() | TypingT():
             return None if value is not None else "it is absent"
         case NothingT():
             return None if value is None else ""

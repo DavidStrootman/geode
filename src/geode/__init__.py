@@ -1,7 +1,7 @@
 """Geode: an interpreted language close to Python.
 
 Importing `geode` installs the import hook, so Python code can import `.geo`
-modules afterwards (D3.2, D17.4).
+modules afterwards (D3.2, D18.18).
 """
 
 from geode.diagnostics import (

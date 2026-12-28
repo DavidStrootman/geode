@@ -1,8 +1,8 @@
-"""Operator functions, named after what they do (D10.2, D10.4, D10.9, D10.20).
+"""Operator functions, named after what they do (D10.2, D10.4, D10.9, D10.29).
 
 `|` is not an operator in Geode (D10.1), so bitwise or, set union and dict merge
 go through `bit_or`, `union` and `merge`. There's no `//` operator either
-(D10.12), so floor division is `floor_div`.
+(D10.10), so floor division is `floor_div`.
 """
 
 from __future__ import annotations
@@ -30,11 +30,6 @@ gt = operator.gt
 ge = operator.ge
 not_ = operator.not_
 contains = operator.contains
-
-
-def same(a: object, b: object) -> bool:
-    """Identity comparison, Python's `a is b`; Geode's `is` is a type test (D10.17)."""
-    return a is b
 
 
 # Bitwise
@@ -108,7 +103,6 @@ __all__ = [
     "neg",
     "not_",
     "pow",
-    "same",
     "shift_left",
     "shift_right",
     "sub",

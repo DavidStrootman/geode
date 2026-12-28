@@ -1,4 +1,4 @@
-"""Functional helpers in the style of `functools` (D10.9, D10.20)."""
+"""Functional helpers in the style of `functools` (D10.9, D10.29)."""
 
 from __future__ import annotations
 

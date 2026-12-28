@@ -1,4 +1,4 @@
-"""The import hook that lets Python import `.geo` modules (D3.2, D17.2, D17.4)."""
+"""The import hook that lets Python import `.geo` modules (D3.2, D18.12, D18.18)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import types
 import warnings
 from collections.abc import Sequence
 
-from geode.diagnostics import Diagnostic, GeodeWarning
+from geode.diagnostics import Diagnostic, GeodeError, GeodeWarning
 from geode.source import Source
 
 
@@ -37,8 +37,12 @@ class GeodeLoader(importlib.abc.Loader):
         )
 
 
+class GeodeImportError(ImportError, GeodeError):
+    """A `.geo` module can't be imported because of D18.13 or D18.14."""
+
+
 class GeodeFinder(importlib.abc.MetaPathFinder):
-    """Finds `name.geo` on `sys.path` (or in a package's path)."""
+    """Finds `name.geo` at each `sys.path` location, in Python's own order (D18.12)."""
 
     def find_spec(
         self,
@@ -46,14 +50,36 @@ class GeodeFinder(importlib.abc.MetaPathFinder):
         path: Sequence[str] | None,
         target: types.ModuleType | None = None,
     ) -> importlib.machinery.ModuleSpec | None:
+        if fullname == "geode" or fullname.startswith("geode."):
+            return None  # always Geode itself (D18.11)
         name = fullname.rpartition(".")[2]
         for entry in path if path is not None else sys.path:
             directory = entry or os.getcwd()
             candidate = os.path.join(directory, name + ".geo")
-            if os.path.isfile(candidate):
-                return importlib.util.spec_from_file_location(
-                    fullname, candidate, loader=GeodeLoader(candidate)
+            python_spec = importlib.machinery.PathFinder.find_spec(fullname, [entry])
+            python_here = (
+                python_spec is not None and python_spec.origin is not None
+            )  # not a namespace package
+            if not os.path.isfile(candidate):
+                if python_here:
+                    return None  # Python's own finder returns this same module
+                continue
+            if python_here:
+                assert python_spec is not None
+                raise GeodeImportError(
+                    f"`{fullname}` is both `{candidate}` and `{python_spec.origin}`; "
+                    "remove or rename one of them (D18.13)",
+                    name=fullname,
                 )
+            if "." not in fullname and fullname in sys.stdlib_module_names:
+                raise GeodeImportError(
+                    f"`{candidate}` has the name of the Python standard library module `{fullname}`; "
+                    "give it a more specific name, or put it in a package (D18.14)",
+                    name=fullname,
+                )
+            return importlib.util.spec_from_file_location(
+                fullname, candidate, loader=GeodeLoader(candidate)
+            )
         return None
 
 

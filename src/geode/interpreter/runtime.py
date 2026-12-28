@@ -27,6 +27,7 @@ from geode.interpreter.types import (
     RtType,
     SetT,
     TupleT,
+    TypingT,
     UnionT,
     describe,
     describe_value,
@@ -140,6 +141,8 @@ class StructInfo:
             base_info.required if base_info is not None else frozenset()
         ) | own_required
         self._field_types: dict[str, RtType] | None = None
+        # Whether the struct or a base defines its own `__eq__` (D15.20).
+        self.custom_eq = False
 
     @property
     def own_field_types(self) -> dict[str, RtType]:
@@ -170,6 +173,8 @@ def python_type(t: RtType) -> object:
     match t:
         case AnyT():
             return typing.Any
+        case TypingT(name=name):
+            return getattr(typing, name.rsplit(".", 1)[-1], typing.Any)
         case NothingT():
             return None
         case NeverT(name=name):
@@ -258,6 +263,22 @@ def make_struct(
 
         namespace["__post_init__"] = post_init
     methods: list[GeodeFunction] = []
+    own_eq = any(method.name == "__eq__" for method in decl.methods)
+    inherited_eq = base_info is not None and base_info.custom_eq
+    info.custom_eq = own_eq or inherited_eq
+    if not info.custom_eq:
+        # Structs compare their fields by default (D15.19, D15.16).
+        def struct_eq(self: object, other: object) -> object:
+            if type(other) is not type(self):
+                return NotImplemented
+            from geode.interpreter.equality import equal
+
+            return all(
+                bool(equal(getattr(self, f), getattr(other, f)))
+                for f in info.field_names
+            )
+
+        namespace["__eq__"] = struct_eq
     for method in decl.methods:
         function = GeodeFunction(method, interpreter, owner=name)
         methods.append(function)
@@ -268,7 +289,7 @@ def make_struct(
         bases=(base,) if base is not None else (),
         namespace=namespace,
         kw_only=True,
-        eq=True,
+        eq=False,
         module=interpreter.module_name,
     )
     for function in methods:
