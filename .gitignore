@@ -11,3 +11,6 @@ wheels/
 
 # IDE
 .idea/
+
+# Claude Code agent worktrees
+.claude/worktrees/
