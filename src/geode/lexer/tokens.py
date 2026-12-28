@@ -29,6 +29,7 @@ class TokenKind(enum.Enum):
     CONTINUE = "continue"
     MATCH = "match"
     STRUCT = "struct"
+    EXTENDS = "extends"
     TYPE = "type"
     IMPORT = "import"
     AS = "as"

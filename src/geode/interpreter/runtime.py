@@ -9,11 +9,29 @@ from __future__ import annotations
 import dataclasses
 import functools
 import types
+import typing
+from collections import abc
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from geode.diagnostics import GeodeRuntimeError, GeodeTypeError
-from geode.interpreter.types import RtType, describe, describe_value, mismatch
+from geode.interpreter.types import (
+    AnyT,
+    ClassT,
+    DictT,
+    FnT,
+    IterableT,
+    ListT,
+    NeverT,
+    NothingT,
+    RtType,
+    SetT,
+    TupleT,
+    UnionT,
+    describe,
+    describe_value,
+    mismatch,
+)
 from geode.parser import ast
 
 if TYPE_CHECKING:
@@ -34,6 +52,8 @@ class GeodeFunction:
         self.__doc__ = None
         self._param_types: list[RtType | None] | None = None
         self._return_type: RtType | None = None
+        # The struct class of a method, for `super()` (D15.13).
+        self.owner_class: type | None = None
 
     @property
     def param_types(self) -> list[RtType | None]:
@@ -100,49 +120,107 @@ class GeodeTypeAlias:
 
 
 class StructInfo:
-    """What the interpreter knows about a struct class."""
+    """What the interpreter knows about a struct class, including inherited fields."""
 
-    def __init__(self, decl: ast.StructDecl, interpreter: Interpreter) -> None:
+    def __init__(
+        self,
+        decl: ast.StructDecl,
+        interpreter: Interpreter,
+        base_info: StructInfo | None,
+        has_python_base: bool,
+    ) -> None:
         self.decl = decl
         self.interpreter = interpreter
-        self.field_names = tuple(field.name for field in decl.fields)
-        self.required = frozenset(
-            field.name for field in decl.fields if field.default is None
-        )
+        self.base_info = base_info
+        self.has_python_base = has_python_base
+        inherited = base_info.field_names if base_info is not None else ()
+        self.field_names = inherited + tuple(field.name for field in decl.fields)
+        own_required = {field.name for field in decl.fields if field.default is None}
+        self.required = (
+            base_info.required if base_info is not None else frozenset()
+        ) | own_required
         self._field_types: dict[str, RtType] | None = None
+
+    @property
+    def own_field_types(self) -> dict[str, RtType]:
+        return {
+            field.name: self.interpreter.resolve_type(field.type)
+            for field in self.decl.fields
+        }
 
     @property
     def field_types(self) -> dict[str, RtType]:
         if self._field_types is None:
-            self._field_types = {
-                field.name: self.interpreter.resolve_type(field.type)
-                for field in self.decl.fields
-            }
+            inherited = self.base_info.field_types if self.base_info is not None else {}
+            self._field_types = inherited | self.own_field_types
         return self._field_types
 
 
 def struct_info(value: object) -> StructInfo | None:
-    """The `StructInfo` of a struct class, or None."""
+    """The `StructInfo` of a struct class (or a subclass of one), or None."""
     if isinstance(value, type):
-        info = value.__dict__.get("__geode_struct__")
+        info = getattr(value, "__geode_struct__", None)
         if isinstance(info, StructInfo):
             return info
     return None
 
 
-def make_struct(decl: ast.StructDecl, interpreter: Interpreter) -> type:
-    """A struct as a kw-only, slotted dataclass (D15.11)."""
-    info = StructInfo(decl, interpreter)
+def python_type(t: RtType) -> object:
+    """The Python annotation for a runtime type, for `__annotations__` (D15.14)."""
+    match t:
+        case AnyT():
+            return typing.Any
+        case NothingT():
+            return None
+        case NeverT(name=name):
+            return typing.NoReturn if name == "NoReturn" else typing.Never
+        case ClassT(cls=cls):
+            return cls
+        case ListT(element=element):
+            return list[python_type(element)]  # ty: ignore[invalid-type-form]
+        case SetT(element=element):
+            return set[python_type(element)]  # ty: ignore[invalid-type-form]
+        case TupleT(items=items):
+            return tuple.__class_getitem__(tuple(python_type(item) for item in items))
+        case DictT(key=key, value=value):
+            return dict[python_type(key), python_type(value)]  # ty: ignore[invalid-type-form]
+        case IterableT(element=element):
+            return abc.Iterable[python_type(element)]  # ty: ignore[invalid-type-form]
+        case FnT():
+            return abc.Callable
+        case UnionT(options=options):
+            result: Any = python_type(options[0])
+            for option in options[1:]:
+                result = result | python_type(option)
+            return result
+
+
+def make_struct(
+    decl: ast.StructDecl, interpreter: Interpreter, base: type | None
+) -> type:
+    """A struct as a real Python class: a kw-only dataclass (D15.14, D15.16)."""
+    base_info = struct_info(base)
+    has_python_base = base is not None and (
+        base_info is None or base_info.has_python_base
+    )
+    info = StructInfo(decl, interpreter, base_info, has_python_base)
     name = decl.name
+    # The first non-Geode `__setattr__` in the chain, used to store a checked value.
+    store: Callable[[object, str, object], None] = object.__setattr__
+    if base is not None:
+        store = base.__dict__.get("__geode_store__", base.__setattr__)  # type: ignore[assignment]
 
     def check_and_set(self: object, attr: str, value: object) -> None:
         field_type = info.field_types.get(attr)
         if field_type is None:
+            if info.has_python_base:
+                store(self, attr, value)
+                return
             raise GeodeRuntimeError(f"struct `{name}` has no field `{attr}`")
         reason = mismatch(value, field_type)
         if reason is not None:
             raise field_error(name, attr, field_type, value, reason)
-        object.__setattr__(self, attr, value)
+        store(self, attr, value)
 
     def make_default(field: ast.Field) -> Callable[[], object]:
         def default() -> object:
@@ -150,6 +228,9 @@ def make_struct(decl: ast.StructDecl, interpreter: Interpreter) -> type:
             return interpreter.eval_default(field.default, info.field_types[field.name])
 
         return default
+
+    def annotate(format: int) -> dict[str, object]:
+        return {field: python_type(t) for field, t in info.own_field_types.items()}
 
     fields: list[tuple[str, Any, Any]] = []
     for field in decl.fields:
@@ -166,20 +247,35 @@ def make_struct(decl: ast.StructDecl, interpreter: Interpreter) -> type:
     namespace: dict[str, object] = {
         "__setattr__": check_and_set,
         "__geode_struct__": info,
+        "__geode_store__": store,
     }
+    if base is not None and base_info is None and base is not object:
+        # A Python base gets its `__init__` called without arguments (D15.18).
+        python_base = base
+
+        def post_init(self: object) -> None:
+            python_base.__init__(self)
+
+        namespace["__post_init__"] = post_init
+    methods: list[GeodeFunction] = []
     for method in decl.methods:
-        namespace[method.name] = GeodeFunction(method, interpreter, owner=name)
+        function = GeodeFunction(method, interpreter, owner=name)
+        methods.append(function)
+        namespace[method.name] = function
     cls = dataclasses.make_dataclass(
         name,
         fields,
+        bases=(base,) if base is not None else (),
         namespace=namespace,
         kw_only=True,
-        slots=True,
         eq=True,
         module=interpreter.module_name,
     )
+    for function in methods:
+        function.owner_class = cls
     # kw-only fields are left out of `__match_args__`; patterns use field order (D15.6).
     cls.__match_args__ = info.field_names  # ty: ignore[missing-attribute]
+    cls.__annotate__ = annotate
     return cls
 
 

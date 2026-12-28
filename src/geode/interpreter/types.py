@@ -128,9 +128,11 @@ def type_name_of(value: object) -> str:
 
 
 def is_instance(value: object, cls: type) -> bool:
-    """`isinstance`, except that `bool` isn't an `int` and `int` isn't a `float` (D8.10)."""
+    """`isinstance`, except that `bool` isn't an `int` or `float`, and `int` is a `float` (D8.10, D15.12)."""
     if cls is int:
         return isinstance(value, int) and not isinstance(value, bool)
+    if cls is float:
+        return isinstance(value, int | float) and not isinstance(value, bool)
     return isinstance(value, cls)
 
 

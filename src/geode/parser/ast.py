@@ -458,7 +458,10 @@ class Field:
 
 @node
 class StructDecl:
+    """`struct Name [extends Base] { ... }`; the base is a struct or a Python class (D15.9)."""
+
     name: str
+    base: NamedType | None
     fields: tuple[Field, ...]
     methods: tuple[FnDecl, ...]
     name_span: Span

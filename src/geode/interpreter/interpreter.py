@@ -12,6 +12,7 @@ from typing import Any, assert_never
 
 from geode import builtins
 from geode.analysis import Analysis, BindingKind
+from geode.analysis.resolver import What
 from geode.diagnostics import GeodeRuntimeError, GeodeTypeError
 from geode.interpreter import types as rt
 from geode.interpreter.runtime import (
@@ -137,6 +138,8 @@ class Interpreter:
         self.globals = globals_
         self.module_name = module_name
         self.type_cache: dict[ast.TypeExpr, rt.RtType] = {}
+        self.structs: dict[str, ast.StructDecl] = {}
+        self.created_structs: dict[str, type] = {}
         _ensure_recursion_limit()
 
     # -- module ------------------------------------------------------------
@@ -149,11 +152,15 @@ class Interpreter:
                 case ast.FnDecl():
                     self.globals[stmt.name] = GeodeFunction(stmt, self)
                 case ast.StructDecl():
-                    self.globals[stmt.name] = make_struct(stmt, self)
+                    self.structs[stmt.name] = stmt
                 case ast.TypeAlias():
                     self.globals[stmt.name] = GeodeTypeAlias(stmt, self)
                 case _:
                     pass
+        # Structs are created base first; one whose base comes from an import waits
+        # until top-level code reaches it (D15.18).
+        for name in self.structs:
+            self.create_struct(name, hoisting=True)
         frame = Frame(self.globals, "<module>")
         try:
             self.exec_block(module.body, frame)
@@ -161,6 +168,36 @@ class Interpreter:
             raise GeodeRuntimeError("`return` outside a function") from None
         except _Signal:  # pragma: no cover - rejected by the checker
             raise GeodeRuntimeError("`break` or `continue` outside a loop") from None
+
+    def create_struct(self, name: str, hoisting: bool) -> type | None:
+        existing = self.created_structs.get(name)
+        if existing is not None:
+            return existing
+        decl = self.structs[name]
+        base: type | None = None
+        if decl.base is not None:
+            base_name = decl.base.parts[0]
+            if len(decl.base.parts) == 1 and base_name in self.structs:
+                base = self.create_struct(base_name, hoisting)
+                if base is None:
+                    return None
+            elif len(decl.base.parts) == 1 and base_name in _BUILTIN_VALUES:
+                value = _BUILTIN_VALUES[base_name]
+                assert isinstance(value, type)
+                base = value
+            else:
+                if hoisting:
+                    return None
+                value = self.lookup_dotted(decl.base)
+                if not isinstance(value, type):
+                    raise GeodeRuntimeError(
+                        f"`{decl.base.name}` is not a class", decl.base.span
+                    )
+                base = value
+        cls = make_struct(decl, self, base)
+        self.created_structs[name] = cls
+        self.globals[name] = cls
+        return cls
 
     # -- types -------------------------------------------------------------
 
@@ -453,7 +490,10 @@ class Interpreter:
                 self.exec_block(block.stmts, frame)
             case ast.Import():
                 self.globals[stmt.bound_name] = self.do_import(stmt)
-            case ast.FnDecl() | ast.StructDecl() | ast.TypeAlias():
+            case ast.StructDecl(name=name):
+                if name not in self.created_structs:
+                    self.create_struct(name, hoisting=False)
+            case ast.FnDecl() | ast.TypeAlias():
                 pass  # hoisted in `run`
             case _:
                 assert_never(stmt)
@@ -722,6 +762,8 @@ class Interpreter:
                             expr.span,
                             "module-level code runs from top to bottom (D5.17)",
                         ) from None
+                if binding.what is What.SUPER:
+                    return self.super_function(frame, expr.span)
                 return _BUILTIN_VALUES[name]
             case ast.Attribute(obj=obj, name=name):
                 return self.get_attr(self.eval(obj, frame), name, expr.span)
@@ -765,6 +807,19 @@ class Interpreter:
                 return self.eval_map(expr, frame, expected)
             case _:
                 assert_never(expr)
+
+    def super_function(self, frame: Frame, span: Span) -> Callable[[], object]:
+        """`super` inside a method: `super()` gives the base class's view of `self` (D15.13)."""
+        function = frame.function
+        owner = function.owner_class if function is not None else None
+        if owner is None:
+            raise GeodeRuntimeError("`super()` only works inside a method", span)
+        instance = frame.vars["self"]
+
+        def call_super() -> object:
+            return super(owner, instance)  # ty: ignore[invalid-super-argument]
+
+        return call_super
 
     def get_attr(self, obj: object, name: str, span: Span) -> Any:
         try:

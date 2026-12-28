@@ -533,6 +533,21 @@ class Parser:
     def struct_declaration(self) -> ast.StructDecl:
         start = self.advance()
         name = self.expect_ident("a struct name")
+        base: ast.NamedType | None = None
+        if self.accept(K.EXTENDS):
+            base_type = self.type_primary()
+            if not isinstance(base_type, ast.NamedType):
+                raise self.error(
+                    "a struct extends a struct or a class, written by name",
+                    base_type.span,
+                )
+            base = base_type
+            if self.at(K.COMMA):
+                raise self.error(
+                    "a struct extends at most one base",
+                    self.tok.span,
+                    "there's no multiple inheritance (D15.9)",
+                )
         self.block_open(f"struct `{name.text}`")
         fields: list[ast.Field] = []
         methods: list[ast.FnDecl] = []
@@ -568,6 +583,7 @@ class Parser:
                 )
         return ast.StructDecl(
             name.text,
+            base,
             tuple(fields),
             tuple(methods),
             name.span,

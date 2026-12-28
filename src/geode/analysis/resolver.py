@@ -33,6 +33,7 @@ class What(enum.Enum):
     TYPE = "type"
     IMPORT = "import"
     BUILTIN = "builtin"
+    SUPER = "super"
 
 
 @dataclass(eq=False, slots=True)
@@ -403,7 +404,69 @@ class _Resolver:
             case _:
                 self.statement(stmt)
 
+    def struct_fields(self, name: str) -> list[ast.Field]:
+        """The fields of a struct, inherited ones first (D15.18)."""
+        chain: list[ast.StructDecl] = []
+        struct = self.structs.get(name)
+        while struct is not None and struct not in chain:
+            chain.append(struct)
+            base = struct.base
+            if base is None or len(base.parts) != 1:
+                break
+            struct = self.structs.get(base.parts[0])
+        return [item for struct in reversed(chain) for item in struct.fields]
+
+    def check_base(self, decl: ast.StructDecl) -> None:
+        base = decl.base
+        if base is None:
+            return
+        name = base.parts[0]
+        if len(base.parts) > 1:
+            binding = self.module_scope.get(name)
+            if binding is None or binding.what is not What.IMPORT:
+                self.error(
+                    f"unknown base `{base.name}`",
+                    base.span,
+                    f"`{name}` isn't an imported module",
+                )
+            return
+        if name in builtins.EXCEPTION_NAMES:
+            return
+        binding = self.module_scope.get(name)
+        if binding is None:
+            self.error(f"unknown base `{name}`", base.span)
+            return
+        if binding.what not in (What.STRUCT, What.IMPORT):
+            self.error(
+                f"`{name}` is a {binding.what.value}; a struct can only extend a struct or a class (D15.9)",
+                base.span,
+            )
+            return
+        # Inheritance cycles.
+        seen = {decl.name}
+        current: ast.StructDecl | None = self.structs.get(name)
+        while current is not None:
+            if current.name in seen:
+                self.error(f"struct `{decl.name}` inherits from itself", base.span)
+                return
+            seen.add(current.name)
+            parent = current.base
+            current = (
+                self.structs.get(parent.parts[0])
+                if parent is not None and len(parent.parts) == 1
+                else None
+            )
+        inherited = {item.name: item for item in self.struct_fields(name)}
+        for item in decl.fields:
+            if item.name in inherited:
+                self.error(
+                    f"field `{item.name}` is already declared in base `{name}`",
+                    item.span,
+                    "a struct can't redeclare an inherited field (D15.18)",
+                )
+
     def struct(self, decl: ast.StructDecl) -> None:
+        self.check_base(decl)
         seen: dict[str, Span] = {}
         for item in decl.fields:
             if item.name in seen:
@@ -811,7 +874,7 @@ class _Resolver:
                     self.pattern(keyword.pattern)
                 struct = self.structs.get(cls.name) if len(cls.parts) == 1 else None
                 if struct is not None:
-                    names = [f.name for f in struct.fields]
+                    names = [f.name for f in self.struct_fields(struct.name)]
                     if len(positional) > len(names):
                         self.error(
                             f"struct `{struct.name}` has {len(names)} field(s), but the pattern has {len(positional)}",
@@ -895,8 +958,25 @@ class _Resolver:
                 case _:
                     pass
 
+    def has_python_base(self, struct: ast.StructDecl) -> bool:
+        """Whether a struct's chain of bases ends in a Python class."""
+        seen: set[str] = set()
+        while struct.base is not None and struct.name not in seen:
+            seen.add(struct.name)
+            base = struct.base
+            if len(base.parts) > 1 or base.parts[0] not in self.structs:
+                return True
+            struct = self.structs[base.parts[0]]
+        return False
+
     def name(self, name: ast.Name) -> None:
         binding = self.lookup(name.name)
+        if binding is None and name.name == "super":
+            if self.fn is not None and self.fn.is_method:
+                self.names[name] = Binding("super", BindingKind.BUILTIN, What.SUPER)
+            else:
+                self.error("`super()` only works inside a method (D15.13)", name.span)
+            return
         if binding is None:
             self.unknown_name(name)
             return
@@ -928,15 +1008,17 @@ class _Resolver:
         positional = [arg for arg in args if arg.name is None]
         if positional:
             example = (
-                ", ".join(f"{f.name}=..." for f in struct.fields) if struct else "x=..."
+                ", ".join(f"{f.name}=..." for f in self.struct_fields(func.name))
+                if struct
+                else "x=..."
             )
             self.error(
                 f"{action} struct `{func.name}` needs keyword arguments",
                 positional[0].span,
                 f"structs are created with keywords only: `{func.name}({example})` (D15.3)",
             )
-        if struct is not None:
-            names = {f.name for f in struct.fields}
+        if struct is not None and not self.has_python_base(struct):
+            names = {f.name for f in self.struct_fields(func.name)}
             for arg in args:
                 if arg.name is not None and arg.name not in names:
                     self.error(
