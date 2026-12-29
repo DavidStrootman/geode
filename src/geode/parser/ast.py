@@ -232,6 +232,21 @@ class UnaryOp:
     span: Span
 
 
+class AbsenceOpKind(enum.Enum):
+    DEFAULT = "??"
+    EXPECT = "!!"
+
+
+@node
+class AbsenceOp:
+    """`x ?? fallback` and `x !! "message"` (D12.14, D12.17); the right side is lazy."""
+
+    op: AbsenceOpKind
+    left: Expr
+    right: Expr
+    span: Span
+
+
 @node
 class TypeTest:
     """`x is T`, `x is not T` (D10.13)."""
@@ -279,6 +294,7 @@ type Expr = (
     | Compare
     | Logic
     | UnaryOp
+    | AbsenceOp
     | TypeTest
     | ListLit
     | MapLit
@@ -295,13 +311,25 @@ class WildcardPattern:
 
 @node
 class CapturePattern:
+    """`let name` (D14.4)."""
+
     name: str
     span: Span
 
 
 @node
 class LiteralPattern:
+    """A literal value pattern, compared with strict `==` (D14.5)."""
+
     value: int | float | str | bool
+    span: Span
+
+
+@node
+class ValuePattern:
+    """A bare or dotted name, `QUIT` or `pygame.QUIT`, compared with strict `==` (D14.5)."""
+
+    value: Name | Attribute
     span: Span
 
 
@@ -311,7 +339,9 @@ class NothingPattern:
 
 
 @node
-class KeywordPattern:
+class FieldPattern:
+    """`field=pattern`, `let field` or `let field as name` inside a class pattern (D14.7)."""
+
     name: str
     pattern: Pattern
     span: Span
@@ -319,16 +349,20 @@ class KeywordPattern:
 
 @node
 class ClassPattern:
-    """`Circle(r)`, `Point(x=0.0, y=py)`, `Circle()`."""
+    """`Circle(let r)`, `Point(x=0.0, let y as py)`, `Circle()`: fields by name only (D14.7)."""
 
     cls: NamedType
-    positional: tuple[Pattern, ...]
-    keywords: tuple[KeywordPattern, ...]
+    fields: tuple[FieldPattern, ...]
     span: Span
 
 
 type Pattern = (
-    WildcardPattern | CapturePattern | LiteralPattern | NothingPattern | ClassPattern
+    WildcardPattern
+    | CapturePattern
+    | LiteralPattern
+    | ValuePattern
+    | NothingPattern
+    | ClassPattern
 )
 
 
@@ -416,7 +450,18 @@ class Return:
 
 @node
 class Raise:
+    """`raise value` or `raise value from cause` (D16.1, D16.21)."""
+
     value: Expr
+    cause: Expr | None
+    span: Span
+
+
+@node
+class Unset:
+    """`unset x`, `unset obj.field`, `unset d[k]` (D12.21)."""
+
+    target: Expr
     span: Span
 
 
@@ -477,6 +522,8 @@ class StructDecl:
 
     name: str
     base: NamedType | None
+    # `const struct` (D15.23)
+    const: bool
     fields: tuple[Field, ...]
     methods: tuple[FnDecl, ...]
     name_span: Span
@@ -564,6 +611,7 @@ type Stmt = (
     | Continue
     | Return
     | Raise
+    | Unset
     | Match
     | BlockStmt
     | FnDecl

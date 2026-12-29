@@ -64,6 +64,8 @@ _CONTINUATION_TOKENS = frozenset(
         K.DOT,
         K.IN,
         K.IS,
+        K.DEFAULT,
+        K.EXPECT,
     }
 )
 
@@ -177,7 +179,7 @@ class Parser:
         raise self.unexpected(expected or f"`{kind.value}`")
 
     def is_member_name(self, token: Token) -> bool:
-        """A name of a Python attribute, keyword argument or module (D17.13).
+        """A name of a Python attribute, keyword argument or module (D17.5).
 
         Geode keywords that aren't Python keywords (`type`, `match`, `use`, ...) are
         accepted here, so `event.type` and `f(type=1)` work with Python code.
@@ -292,6 +294,9 @@ class Parser:
     def statement(self) -> ast.Stmt:
         token = self.tok
         match token.kind:
+            case K.CONST if self.peek().kind is K.STRUCT:
+                self.advance()
+                return self.struct_declaration(const_token=token)
             case K.LET | K.CONST:
                 return self.let_statement()
             case K.FN:
@@ -345,7 +350,33 @@ class Parser:
             case K.RAISE:
                 self.advance()
                 value = self.expression()
-                return ast.Raise(value, self.span_from(token.span))
+                cause: ast.Expr | None = None
+                if self.accept(K.FROM):
+                    cause = self.expression()
+                return ast.Raise(value, cause, self.span_from(token.span))
+            case K.UNSET:
+                self.advance()
+                target = self.expression()
+                if not isinstance(target, ast.Name | ast.Attribute | ast.Index):
+                    raise self.error(
+                        "`unset` needs a variable, a field or a mapping entry",
+                        target.span,
+                        'for example `unset cached`, `unset user.nickname` or `unset scores["ada"]` (D12.21)',
+                    )
+                return ast.Unset(target, self.span_from(token.span))
+            case K.DEL:
+                raise self.error(
+                    "`del` isn't part of Geode",
+                    token.span,
+                    "Python's `del` removes a name or a key. To make a value absent, use `unset x`; "
+                    "to remove a key from a mapping, use its `.pop()` method (D12.23)",
+                )
+            case K.FROM:
+                raise self.error(
+                    "`from ... import` isn't Geode syntax",
+                    token.span,
+                    "Geode imports with `use`: write `use x.y` for `from x import y` (D16.22, D18.1)",
+                )
             case K.LBRACE:
                 block = self.block("this block")
                 return ast.BlockStmt(block, block.span)
@@ -772,8 +803,10 @@ class Parser:
             )
         return ret, tuple(raises)
 
-    def struct_declaration(self) -> ast.StructDecl:
-        start = self.advance()
+    def struct_declaration(self, const_token: Token | None = None) -> ast.StructDecl:
+        start = self.advance() if const_token is None else const_token
+        if const_token is not None:
+            self.advance()
         name = self.expect_ident("a struct name")
         base: ast.NamedType | None = None
         if self.accept(K.EXTENDS):
@@ -800,6 +833,12 @@ class Parser:
             if self.at(K.FN):
                 methods.append(self.fn_declaration())
             else:
+                if self.at(K.CONST):
+                    raise self.error(
+                        "a single field can't be `const`",
+                        self.tok.span,
+                        f"immutability is declared on the whole struct: `const struct {name.text} {{ ... }}` (D15.24)",
+                    )
                 field_name = self.expect_ident("a field name or `fn`")
                 if not self.at(K.COLON):
                     raise self.error(
@@ -826,6 +865,7 @@ class Parser:
         return ast.StructDecl(
             name.text,
             base,
+            const_token is not None,
             tuple(fields),
             tuple(methods),
             name.span,
@@ -842,7 +882,7 @@ class Parser:
     def use_statement(self) -> ast.Use:
         """`use a.b.c [as d]` or `use a.b.(c, d as e, self)` (D18.1 to D18.7)."""
         start = self.advance()
-        parts = [self.expect_ident("a module name").text]
+        parts = [self.expect_member("a module name").text]
         while self.accept(K.DOT):
             if self.at(K.STAR):
                 raise self.error(
@@ -968,6 +1008,7 @@ class Parser:
     # -- patterns ------------------------------------------------------------
 
     def pattern(self) -> ast.Pattern:
+        """Patterns of D14.4 to D14.8."""
         token = self.tok
         match token.kind:
             case K.INT | K.FLOAT | K.STRING:
@@ -983,57 +1024,70 @@ class Parser:
                 value = number.value
                 assert isinstance(value, int | float)
                 return ast.LiteralPattern(-value, self.span_from(token.span))
+            case K.LET:
+                self.advance()
+                name = self.expect_ident("a name to bind")
+                self.no_typed_capture()
+                return ast.CapturePattern(name.text, self.span_from(token.span))
             case K.IDENT:
                 pass
             case _:
                 raise self.unexpected("a pattern")
         self.advance()
+        value: ast.Name | ast.Attribute = ast.Name(token.text, token.span)
         parts = [token.text]
         while self.accept(K.DOT):
-            parts.append(self.expect_member("a name after `.`").text)
+            member = self.expect_member("a name after `.`")
+            parts.append(member.text)
+            value = ast.Attribute(value, member.text, self.span_from(token.span))
+        self.no_typed_capture()
+        if not self.at(K.LPAREN):
+            if len(parts) == 1 and token.text == "_":
+                return ast.WildcardPattern(token.span)
+            if len(parts) == 1 and token.text == "Nothing":
+                return ast.NothingPattern(token.span)
+            return ast.ValuePattern(value, self.span_from(token.span))
+        cls = ast.NamedType(tuple(parts), self.span_from(token.span))
+        self.advance()
+        fields: list[ast.FieldPattern] = []
+        while not self.at(K.RPAREN):
+            start = self.tok
+            if start.kind is K.LET:
+                self.advance()
+                field = self.expect_ident("a field name")
+                bound = field.text
+                if self.accept(K.AS):
+                    bound = self.expect_ident("a name after `as`").text
+                self.no_typed_capture()
+                capture = ast.CapturePattern(bound, self.span_from(start.span))
+                fields.append(
+                    ast.FieldPattern(field.text, capture, self.span_from(start.span))
+                )
+            elif self.is_member_name(start) and self.peek().kind is K.ASSIGN:
+                self.advance()
+                self.advance()
+                sub = self.pattern()
+                fields.append(
+                    ast.FieldPattern(start.text, sub, self.span_from(start.span))
+                )
+            else:
+                raise self.error(
+                    "class patterns match fields by name",
+                    start.span,
+                    "write `field=pattern`, `let field` or `let field as name`, for example `Circle(let r)` (D14.7)",
+                )
+            if not self.accept(K.COMMA):
+                break
+        self.expect(K.RPAREN, "`,` or `)`")
+        return ast.ClassPattern(cls, tuple(fields), self.span_from(token.span))
+
+    def no_typed_capture(self) -> None:
         if self.at(K.COLON):
             raise self.error(
                 "pattern bindings don't have a type",
                 self.tok.span,
                 "the pattern already names the type (D8.6); remove the annotation",
             )
-        if not self.at(K.LPAREN):
-            if len(parts) > 1:
-                raise self.error(
-                    "a dotted name in a pattern needs parentheses",
-                    self.span_from(token.span),
-                    f"write `{'.'.join(parts)}()` to match the type",
-                )
-            if token.text == "_":
-                return ast.WildcardPattern(token.span)
-            if token.text == "Nothing":
-                return ast.NothingPattern(token.span)
-            return ast.CapturePattern(token.text, token.span)
-        cls = ast.NamedType(tuple(parts), self.span_from(token.span))
-        self.advance()
-        positional: list[ast.Pattern] = []
-        keywords: list[ast.KeywordPattern] = []
-        while not self.at(K.RPAREN):
-            if self.at(K.IDENT) and self.peek().kind is K.ASSIGN:
-                key = self.advance()
-                self.advance()
-                sub = self.pattern()
-                keywords.append(
-                    ast.KeywordPattern(key.text, sub, self.span_from(key.span))
-                )
-            else:
-                if keywords:
-                    raise self.error(
-                        "positional patterns must come before keyword patterns",
-                        self.tok.span,
-                    )
-                positional.append(self.pattern())
-            if not self.accept(K.COMMA):
-                break
-        self.expect(K.RPAREN, "`,` or `)`")
-        return ast.ClassPattern(
-            cls, tuple(positional), tuple(keywords), self.span_from(token.span)
-        )
 
     # -- expressions ---------------------------------------------------------
 
@@ -1076,8 +1130,21 @@ class Parser:
             return "is"
         return None
 
-    def comparison(self) -> ast.Expr:
+    def absence(self) -> ast.Expr:
+        """`??` and `!!`, grouping from the right (D12.16, D12.19)."""
         left = self.binary(0)
+        if self.at(K.DEFAULT, K.EXPECT):
+            op = (
+                ast.AbsenceOpKind.DEFAULT
+                if self.advance().kind is K.DEFAULT
+                else ast.AbsenceOpKind.EXPECT
+            )
+            right = self.absence()
+            return ast.AbsenceOp(op, left, right, left.span.to(right.span))
+        return left
+
+    def comparison(self) -> ast.Expr:
+        left = self.absence()
         op = self.comparison_op()
         if op is None:
             return left
@@ -1091,7 +1158,7 @@ class Parser:
             assert isinstance(op, ast.CompareOp)
             if op is ast.CompareOp.NOT_IN:
                 self.advance()
-            right = self.binary(0)
+            right = self.absence()
             result = ast.Compare(op, left, right, left.span.to(right.span))
         if self.comparison_op() is not None:
             raise self.error(

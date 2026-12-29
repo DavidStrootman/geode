@@ -34,6 +34,9 @@ class TokenKind(enum.Enum):
     USE = "use"
     IMPORT = "import"  # reserved (D18.8)
     FINALLY = "finally"  # reserved (D16.17)
+    DEL = "del"  # reserved (D12.23)
+    UNSET = "unset"
+    FROM = "from"
     RAISES = "raises"
     TRY = "try"
     CATCH = "catch"
@@ -62,6 +65,8 @@ class TokenKind(enum.Enum):
     FAT_ARROW = "=>"
     WALRUS = ":="
     ELLIPSIS = "..."
+    DEFAULT = "??"
+    EXPECT = "!!"
 
     # Operators
     PLUS = "+"
