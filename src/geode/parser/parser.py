@@ -596,6 +596,18 @@ class Parser:
     def match_statement(self) -> ast.Match:
         start = self.advance()
         subject = self.expression()
+        named: ast.SubjectName | None = None
+        if self.accept(K.AS):
+            name = self.expect_ident("a name for the subject")
+            if not self.at(K.COLON):
+                raise self.error(
+                    f"`{name.text}` needs a type",
+                    name.span,
+                    f"write `match ... as {name.text}: T {{` (D8.1, D14.9)",
+                )
+            self.advance()
+            type_ = self.type_expr()
+            named = ast.SubjectName(name.text, type_, self.span_from(name.span))
         self.block_open("this `match`")
         arms: list[ast.MatchArm] = []
         while True:
@@ -621,7 +633,7 @@ class Parser:
                 )
         if not arms:
             raise self.error("a `match` needs at least one arm", start.span)
-        return ast.Match(subject, tuple(arms), self.span_from(start.span))
+        return ast.Match(subject, named, tuple(arms), self.span_from(start.span))
 
     def block_open(self, owner: str) -> Token:
         """Check and consume a `{` that opens a block parsed by the caller."""

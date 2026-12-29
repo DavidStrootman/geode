@@ -473,8 +473,18 @@ class MatchArm:
 
 
 @node
+class SubjectName:
+    """`as name: T` after a `match` subject (D14.9)."""
+
+    name: str
+    type: TypeExpr
+    span: Span
+
+
+@node
 class Match:
     subject: Expr
+    named: SubjectName | None
     arms: tuple[MatchArm, ...]
     span: Span
 

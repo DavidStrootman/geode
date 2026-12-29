@@ -616,17 +616,31 @@ class Interpreter:
 
     def exec_match(self, stmt: ast.Match, frame: Frame) -> None:
         subject = self.eval(stmt.subject, frame)
-        for arm in stmt.arms:
-            bindings = self.match_pattern(arm.pattern, subject, frame)
-            if bindings is not None:
-                frame.vars.update(bindings)
-                self.exec_block(arm.body.stmts, frame)
-                return
-        raise GeodeRuntimeError(
-            f"no arm of this `match` matches {rt.describe_value(subject)}",
-            stmt.subject.span,
-            "add an arm for it, or a catch-all arm `_ => { ... }` (D14.9)",
-        )
+        named = stmt.named
+        if named is not None:
+            # `as name: T` checks the subject like a declaration and names it for the match (D14.9).
+            subject = self.check(
+                subject,
+                self.resolve_type(named.type),
+                f"`{named.name}`",
+                stmt.subject.span,
+            )
+            frame.vars[named.name] = subject
+        try:
+            for arm in stmt.arms:
+                bindings = self.match_pattern(arm.pattern, subject, frame)
+                if bindings is not None:
+                    frame.vars.update(bindings)
+                    self.exec_block(arm.body.stmts, frame)
+                    return
+            raise GeodeRuntimeError(
+                f"no arm of this `match` matches {rt.describe_value(subject)}",
+                stmt.subject.span,
+                "this is a safety net for values whose type wasn't fully checked (D14.14)",
+            )
+        finally:
+            if named is not None:
+                frame.vars.pop(named.name, None)
 
     def match_pattern(
         self, pattern: ast.Pattern, value: object, frame: Frame
@@ -650,7 +664,7 @@ class Interpreter:
     def match_value(
         self, value: object, expected: object, span: Span
     ) -> dict[str, object] | None:
-        """A value pattern compares with strict `==` (D14.5); absence matches only `Nothing` (D14.16)."""
+        """A value pattern compares with strict `==` (D14.5); an absent subject isn't compared (D14.15)."""
         if value is None:
             return {} if expected is None else None
         result = equality.equal(value, expected, span)

@@ -724,7 +724,7 @@ class _Resolver:
                 self.error(
                     f"field `{item.name}` of const struct `{decl.name}` has a type that isn't hashable",
                     item.type.span,
-                    "a const struct's fields are `int`, `float`, `str`, `bool`, `bytes`, `Nothing`, const structs, "
+                    "a const struct's fields are `int`, `float`, `str`, `bool`, `Nothing`, const structs, "
                     "or `Tuple`s and unions of these (D15.29)",
                 )
             elif verdict == "warn":
@@ -755,8 +755,6 @@ class _Resolver:
                     and isinstance(binding.decl, ast.UseItem)
                 ):
                     path = binding.decl.path + parts[1:]
-                    if path == ("builtins", "bytes"):
-                        return "ok"
                     if path == ("builtins", "object"):
                         return "error"
                     return "warn"
@@ -1542,11 +1540,24 @@ class _Resolver:
 
     def match_statement(self, stmt: ast.Match) -> None:
         self.expression(stmt.subject)
+        self.push_scope()
+        if stmt.named is not None:
+            # The subject's name exists for the whole match, like a `catch` binding (D14.9).
+            self.check_type(stmt.named.type)
+            self.declare(
+                stmt.named.name,
+                What.PATTERN,
+                stmt.named.type,
+                stmt.named.span,
+                stmt.named,
+            )
         for arm in stmt.arms:
             self.push_scope()
             self.pattern(arm.pattern)
             self.block(arm.body, new_scope=False)
             self.pop_scope()
+        self.pop_scope()
+        self.check_exhaustive(stmt)
 
     def pattern(self, pattern: ast.Pattern) -> None:
         match pattern:
@@ -2144,7 +2155,8 @@ class _Resolver:
                 return self.has_break(body.stmts)
             case ast.Match():
                 arms_fall = [self.block_flow(arm.body.stmts) for arm in stmt.arms]
-                return any(arms_fall) or not self.match_exhaustive(stmt)
+                # A match that isn't exhaustive is an error of its own (D14.10).
+                return any(arms_fall)
             case ast.BlockStmt(block=block):
                 return self.block_flow(block.stmts)
             case ast.Try(body=body, catches=catches):
@@ -2235,40 +2247,112 @@ class _Resolver:
 
     # -- exhaustiveness (D14.8) -----------------------------------------------
 
-    def match_exhaustive(self, stmt: ast.Match) -> bool:
-        for arm in stmt.arms:
-            if isinstance(arm.pattern, ast.WildcardPattern | ast.CapturePattern):
-                return True
+    def subject_type(self, stmt: ast.Match) -> ast.TypeExpr | None:
+        """The subject's type, when it's known before running (D14.11)."""
+        if stmt.named is not None:
+            return stmt.named.type
         subject = stmt.subject
-        if not isinstance(subject, ast.Name):
-            return False
-        binding = self.names.get(subject)
-        if binding is None or binding.type is None:
-            return False
-        cases = self.type_cases(binding.type, set())
+        match subject:
+            case ast.Name():
+                binding = self.names.get(subject)
+                if binding is None or binding.what in (
+                    What.FUNCTION,
+                    What.STRUCT,
+                    What.IMPORT,
+                    What.TYPE,
+                ):
+                    return None
+                return binding.type
+            case ast.Attribute(obj=obj, name=name):
+                struct = self.struct_of(obj)
+                if struct is None:
+                    return None
+                return next(
+                    (f.type for f in self.struct_fields(struct.name) if f.name == name),
+                    None,
+                )
+            case ast.Call(func=ast.Name() as func):
+                binding = self.names.get(func)
+                if (
+                    binding is not None
+                    and binding.what is What.FUNCTION
+                    and isinstance(binding.decl, ast.FnDecl)
+                ):
+                    return binding.decl.ret
+                if binding is not None and binding.what is What.STRUCT:
+                    return ast.NamedType((func.name,), func.span)
+                return None
+            case _:
+                return None
+
+    def check_exhaustive(self, stmt: ast.Match) -> None:
+        """D14.10 to D14.13."""
+        if any(
+            isinstance(arm.pattern, ast.WildcardPattern | ast.CapturePattern)
+            for arm in stmt.arms
+        ):
+            return
+        type_ = self.subject_type(stmt)
+        if type_ is None:
+            self.error(
+                "the type of this `match` subject isn't known before running",
+                stmt.subject.span,
+                "name it with a type, `match ... as value: T {`, or add a `_` or `let` arm (D14.13)",
+            )
+            return
+        cases = self.type_cases(type_, set(), top=True)
         if cases is None:
-            return False
+            self.error(
+                f"this `match` isn't exhaustive: `{type_.span.text}` values need a `_` or `let` arm",
+                stmt.subject.span,
+                "only unions of structs and classes, `bool` and `T or Nothing` can be covered case by case (D14.11)",
+            )
+            return
         covered: set[str] = set()
         for arm in stmt.arms:
-            pattern = arm.pattern
-            match pattern:
+            match arm.pattern:
                 case ast.NothingPattern():
                     covered.add("Nothing")
                 case ast.LiteralPattern(value=bool() as value):
                     covered.add("True" if value else "False")
-                case ast.ClassPattern(cls=cls, fields=fields):
-                    subs = [f.pattern for f in fields]
-                    if all(
-                        isinstance(s, ast.WildcardPattern | ast.CapturePattern)
-                        for s in subs
-                    ):
-                        covered.add(cls.name)
+                case ast.ClassPattern(cls=cls, fields=fields) if all(
+                    isinstance(f.pattern, ast.WildcardPattern | ast.CapturePattern)
+                    for f in fields
+                ):
+                    covered |= {
+                        case for case in cases if self.pattern_covers(cls, case)
+                    }
                 case _:
                     pass
-        return cases <= covered
+        missing = sorted(cases - covered)
+        if missing:
+            names = " and ".join(f"`{m}`" for m in missing)
+            verb = "isn't" if len(missing) == 1 else "aren't"
+            self.error(
+                f"this `match` isn't exhaustive: {names} {verb} covered",
+                stmt.subject.span,
+                "add an arm for each, or a `_` arm; a class pattern covers its type only when none of its parts "
+                "can fail (D14.10, D14.12)",
+            )
 
-    def type_cases(self, type_: ast.TypeExpr, seen: set[str]) -> set[str] | None:
-        """The cases a match must cover for this type, or None if they aren't known."""
+    def pattern_covers(self, cls: ast.NamedType, case: str) -> bool:
+        """Whether a type-testing class pattern covers a case of the subject's type (D14.12)."""
+        if cls.name == case:
+            return True
+        pattern_class = self.error_class_of_name(cls.parts)
+        case_class = self.error_class_of_name(tuple(case.split(".")))
+        if not pattern_class or not case_class:
+            return False
+        return all(any(self.covers(p, c) for p in pattern_class) for c in case_class)
+
+    def type_cases(
+        self, type_: ast.TypeExpr, seen: set[str], top: bool = False
+    ) -> set[str] | None:
+        """The cases a match must cover for this type, or None for an open type (D14.11).
+
+        A builtin type such as `int` is open on its own, but as a member of a union it is
+        one case, covered by its type-only pattern `int()` (D14.26).
+        """
         match type_:
             case ast.NamedType(parts=(name,)):
                 if name == "Nothing":
@@ -2278,15 +2362,18 @@ class _Resolver:
                 if name in self.structs:
                     return {name}
                 if name in self.aliases and name not in seen:
-                    return self.type_cases(self.aliases[name].type, seen | {name})
-                if (
-                    name in builtins.EXCEPTION_NAMES
-                    or self.error_class_of_name((name,)) is not None
+                    return self.type_cases(self.aliases[name].type, seen | {name}, top)
+                if name in builtins.VALUE_TYPE_NAMES:
+                    return None if top else {name}
+                if name in builtins.EXCEPTION_NAMES or (
+                    self.module_scope.get(name) is not None
+                    and self.module_scope[name].what is What.IMPORT
                 ):
                     return {name}
                 return None
             case ast.NamedType(parts=parts) if (
-                self.error_class_of_name(parts) is not None
+                self.module_scope.get(parts[0]) is not None
+                and self.module_scope[parts[0]].what is What.IMPORT
             ):
                 return {".".join(parts)}
             case ast.UnionType(options=options):
