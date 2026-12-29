@@ -316,6 +316,14 @@ fn perimeter(shape: Shape) -> float {
     }
 }
 
+// `as` names the subject; each arm narrows it to the type it tests (D14.9)
+fn describe(value: int or str) -> str {
+    match parse(value) as parsed: int or str {
+        int() => { return "number " + str(parsed) }
+        str() => { return "text " + parsed }
+    }
+}
+
 
 // ==========================================================================
 // 10. Errors and cleanup               (D16)
@@ -527,9 +535,10 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // let x: str or Nothing = Nothing      `Nothing` is not a value (D12.1)
 // fn stop() -> Never { ... }           use `-> NoReturn` (D12.12)
 // Circle(let r: float) => { ... }      pattern bindings have no type (D8.6)
+// match shape_at(p) as shape { ... }   the subject's name needs a type: `as shape: Shape` (D14.9)
 // let n: int = unchecked(count)        `unchecked` is only for Python types (D8.21)
 // let keys: Any = pygame.key.get_pressed()   no `Any`: write the real type (D8.22)
-// Circle(r) => { ... }                 `r` is a value pattern here; write `let r` to bind (D14.4)
+// Circle(r) => { ... }                 no positional parts; write `let r` to bind the field (D14.4, D14.7)
 // Circle => { ... }                    a bare type name; write `Circle()` (D14.8)
 // Circle(let radius) => { ... }        `Circle` has no field `radius`; use `let r as radius` (D14.7)
 // on_x_axis(x=2.0, y=5.0)              `y` is already bound by the partial (D9.8)

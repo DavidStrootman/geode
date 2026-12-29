@@ -424,16 +424,29 @@ match event.type {
     0 => { ... }
     let other => { log(other) }                    // a capture
 }
+
+match shape_at(point) as shape: Shape {            // the subject gets a name
+    Circle(r=0.0) => { skip(shape) }               // shape is narrowed to Circle
+    Circle() => { draw_circle(shape) }
+    Rect() => { draw_rect(shape) }
+}
 ```
 
 - `match` uses Rust-style arms: `Pattern => { ... }` (D14.1).
-- `match` is a statement (D5.2), so each arm's body is a block. Arms are separated by line breaks, without commas. A one-statement arm fits on one line (D4.4): `Circle(r) => { return 3.14 * r * r }` (D14.2).
+- `match` is a statement (D5.2), so each arm's body is a block. Arms are separated by line breaks, without commas. A one-statement arm fits on one line (D4.4): `Circle(let r) => { return 3.14 * r * r }` (D14.2).
 - A capture is written `let name`. It's the only way a pattern introduces a name, so a pattern never binds a name by accident (D14.4).
 - A bare name, a dotted name and a literal (a number, a negative number, a string, `True`, `False`) are value patterns: `QUIT`, `pygame.QUIT`, `0`, `"quit"`. They're compared with `==`, so strict equality applies (D10.15): an incompatible kind is an error, not a silent mismatch. `Nothing` as a pattern matches absence (D14.5).
+- An absent subject doesn't match a value pattern: it isn't compared, so strict `==` (D10.15) never raises an error for it and the order of arms doesn't matter. An absent value only matches `Nothing`, `_` and a `let` capture (D14.15).
 - `_` matches anything without binding (D14.6).
 - A class pattern `Name(...)` tests the type and matches fields by name only, like construction (D15.3). Each part is `field=pattern`, `let field` (binds the field under its own name) or `let field as name` (binds it under another name, as `as` does in `use`). There are no positional parts. `Name()` tests the type only. A field the class doesn't have is an error (D14.7).
 - A bare type name as a pattern (`Circle =>`) is an error that suggests `Circle()` (D14.8).
 - Pattern bindings have no written type (D8.6).
+- `match <expr> as <name>: <type> { ... }` binds the subject under a name, with a written type (D8.1) that's checked at runtime like any declaration (D8.18). The name exists only inside the `match`, like a `catch` binding (D13.7), and can't reuse an existing name (D13.4). Inside each arm the type checker narrows it to the type the arm's pattern tests, so `Circle(r=0.0) => { skip(shape) }` passes a `Circle`. This is how a pattern both tests a type and gives access to the whole value; there are no typed captures such as `let n: int` (D14.9).
+- Every `match` must be exhaustive, and this is checked before the program runs, from the subject's type. A `match` that isn't exhaustive is an error that names what's missing, such as "`Rect` isn't covered" (D14.10).
+- The subject's type is known before running when it's a variable, parameter or loop variable (its written type), a field of a Geode struct (the field's type), a call to a Geode function (its return type), or named with `as name: T` (D14.9). A match covers: a union of structs or classes when every member is covered; `bool` with `True` and `False`; `T or Nothing` with `Nothing` and `T`; a single struct or class with one covering pattern. `int`, `str`, `float`, collections and other open types need a `_` or `let` arm (D14.11).
+- A class pattern covers its type only when none of its parts can fail: `Circle()` and `Circle(let r)` cover `Circle`, `Circle(r=0.0)` doesn't. Nested patterns follow the same simple rule; a full analysis like Rust's may come later. The simple rule may ask for a `_` arm that isn't strictly needed, but never misses a gap (D14.12).
+- When the subject's type isn't known before running, such as a Python attribute or call (`event.type`), and the `match` has no `_` or `let` arm, the subject must be named with a type: `match event.type as kind: int { ... }`. With a catch-all arm, `as` isn't required (D14.13).
+- A value that no arm matches at runtime is an error, not silently ignored as in Python. It can only happen when a declared type wasn't fully checked at runtime (D8.18), so it's a safety net (D14.14).
 
 ## 8. Functions
 
@@ -604,7 +617,7 @@ origin.x = 1.0                               // error: `Point` is a const struct
 ```
 
 - `const struct` declares a struct whose fields can't be reassigned after it's created. Like a `const` variable (D13.3) this is shallow: an object held in a field keeps its own mutability. Assigning a field of a const struct is an error. Const structs are hashable by their fields, so they can be `Set` elements and mapping keys (D15.23).
-- Every field of a const struct must have a hashable type. Allowed: `int`, `float`, `str`, `bool`, `bytes`, `Nothing`, other const structs, and `Tuple`s and unions made only of allowed types. `List`, `Set`, `Dict`, ordinary structs and `object` are an error. Geode's own types are known from the source, so this is checked before the program runs, with no tracking of values (D15.29).
+- Every field of a const struct must have a hashable type. Allowed: `int`, `float`, `str`, `bool`, `Nothing`, other const structs, and `Tuple`s and unions made only of allowed types. `List`, `Set`, `Dict`, ordinary structs and `object` are an error. Geode's own types are known from the source, so this is checked before the program runs, with no tracking of values (D15.29).
 - A field whose type is a Python class gives a warning that the type may not be hashable. Geode doesn't check Python classes for now (D15.30).
 - Immutability is declared on the struct as a whole, never per field, so adding a field can't silently make a type unhashable. `const` on a single field is an error (D15.24).
 - A const struct may only extend another const struct, and an ordinary struct can't extend a const struct (D15.25).
@@ -784,6 +797,7 @@ How Geode constructs become Python in phase 2:
 | Locals | Python locals with the same name, without renaming; sibling blocks share one Python variable | D13.9 |
 | A local that shadows a module-level name or builtin (allowed by D13.6) | Renamed, for example `count` to `count_1`. Python treats a name assigned anywhere in a function as local to the whole function, so without renaming, earlier reads of the module-level name or builtin would fail with `UnboundLocalError`. | D13.9 |
 | `match` | Python's `match` statement | D14.3 |
+| `match e as name: T { ... }` | `name = e` followed by `match name:` | D14.9 |
 | Class patterns, value patterns | Python keyword patterns (`case Point(x=0.0, y=y):`), so no `__match_args__` is needed. A dotted name is a Python value pattern; a bare name or a literal Geode can't express directly becomes a capture with a guard (`case _v if _v == QUIT:`) | D14.7, D14.5 |
 | `raise`, `raise X from err`, `try`/`catch` | Python's `raise`, `raise X from err` and `try`/`except`; a union or alias in a `catch` becomes a tuple of classes: `except (ParseError, ValueError) as err:` | D16.14 |
 | `with` | Python's `with` statement | D16.19 |
@@ -834,10 +848,12 @@ These decisions were made earlier and later replaced. They're kept so that their
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | |
 | O41 | Structs as context managers: D15.22 forbids `__enter__` and `__exit__`, so a struct can't own a resource's setup and cleanup. Allow them next? | Found by the game on the `interpreter` branch. The workaround, `ExitStack` with `callback`, works but is clumsy. |
 | O47 | Whether to add tuple unpacking, and if so where (`for`, `let`, function results) and in what form, given that every binding has a written type (D8.1). | Found by the game on the `interpreter` branch: `for i, x in enumerate(xs)` currently needs indexing. |
-| O50 | Typed captures: Python's `int(n)` pattern, which tests the type and binds the whole value, doesn't fit name-based class patterns (D14.7). Add `let n: int =>`, which mirrors `catch err: ValueError` (D16.7)? D8.6 says bindings have no written type. | |
-| O51 | What happens when no arm of a `match` matches: a runtime error (Python silently does nothing), and when a `match` counts as exhaustive before the type checker exists. | The interpreter assumed a runtime error (D14.9 there). |
 | O52 | String formatting: f-strings (`f"radius {r}"`) or another form of interpolation, format specs (`{x:.2f}`), escaping braces, and how they combine with the reduced escape set (D17.3, D17.4). | The spec has no string formatting yet; examples would otherwise need `+` and `str(...)`. |
 | O53 | A warning before the program runs for known `typing` classes that always need `unchecked` (D8.19), such as `typing.TextIO`, `typing.BinaryIO` and `typing.IO`, used as a struct field or loop variable type. | Suggested while deciding O44. |
+| O54 | Python `Enum` classes as finite types for exhaustiveness (D14.11): covering every member would count as exhaustive. | Suggested while deciding O51. |
+| O55 | `object` gets around D8.22: as a declared type it accepts every value that isn't absent, so at runtime it works like `Any` until the type checker exists. Forbid it as a declared type, warn about it, or accept it? | Found by the interpreter on the `interpreter` branch. |
+| O58 | D12.20 allows `geode.std.py.none` only as an argument to a Python function, but for method calls (`obj.method(none)`) it can't always be known before running whether the method is Geode or Python. How should this be decided? | Found by the interpreter on the `interpreter` branch. The interpreter assumed every call that isn't to a Geode function or struct known by name counts as a Python call (D12.28 there). |
+| O59 | The hint for a failed `typing` check (D8.19) suggests `io.TextIOBase`, which only fits text files; `open(path, "rb")` returns a binary stream. The hint should depend on the type (`BinaryIO` suggests `io.BufferedIOBase`), or be phrased more generally. | Found by the interpreter on the `interpreter` branch. |
 
 ---
 
@@ -911,6 +927,10 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] A nested function declaration is an error (D5.6)
 - [ ] `match` with Rust-style arms, each with a block body (D14.1, D14.2)
 - [ ] Patterns: `let` captures, value patterns, `_` and class patterns by name; a bare type name and an unknown field are errors (D14.4 to D14.8)
+- [ ] `match <expr> as <name>: <type>` binds the subject for the whole `match`, with its type checked (D14.9)
+- [ ] A `match` that isn't exhaustive is an error, using the subject's known type and the simple coverage rule; an unknown subject without a catch-all needs `as name: T` (D14.10 to D14.13)
+- [ ] A value no arm matches raises an error (D14.14)
+- [ ] An absent subject skips value patterns instead of comparing them (D14.15)
 - [ ] A loop variable without a type is an error (D8.5)
 - [ ] A pattern binding with a type is an error (D8.6)
 - [ ] `struct` declarations with typed fields, defaults and methods (D15.1, D15.2, D15.4)
