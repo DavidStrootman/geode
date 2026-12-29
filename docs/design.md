@@ -186,6 +186,8 @@ for s: int in scores { ... }
 - `bool` isn't accepted where an `int` or `float` is declared, but `int` is accepted for `float`, everywhere a type is checked (the same rule D15.12 gives for struct fields): `let x: int = True` is an error, `let y: float = 2` is fine (D8.10, assumed).
 - Until the type checker exists, the interpreter checks every binding against its type: `let` and `const`, assignment to a declared variable, struct fields (at creation and on assignment), parameters, return values, loop variables (D8.7), `catch` bindings and `with` bindings (D8.12, assumed).
 - Runtime type checks are deep for collections: `List[int]` checks every element, `Dict[K, V]` every key and value, `Tuple[A, B]` the length and each item. `Iterable[T]` only checks that the value is iterable, since checking would consume it (D8.13, assumed).
+- `unchecked(...)` may only be the direct value of a declaration, an assignment, an argument, a `return` or a `with` resource, since it skips the check of exactly that binding. D8.21 is checked before running where the declared type is written (including parameters and fields of Geode functions and structs known by name), otherwise when the binding runs (D8.23, assumed).
+- For D8.18, a generic Python class (`collections.abc.Sequence[int]`) is checked with `isinstance` against its origin; its elements are checked only when the origin is a `Mapping` (keys and values) or a `Collection` other than `str` and `bytes` (elements), because anything else could be consumed or has no known element type. A class counts as a `typing` class for D8.19 when its `__module__` is `typing` (D8.24, assumed).
 
 ### 3.2 Collections
 
@@ -266,6 +268,9 @@ unset scores["ada"]                      // the key stays; its value becomes abs
 - `unset` on a target whose type doesn't include `Nothing` is an error (D12.22).
 - `unset` is a keyword. `del` is reserved and unused: writing it is an error that explains that Python's `del` removes a name or key, and suggests `unset` to make a value absent or `.pop()` to remove a key (D12.23).
 - When absence reaches a binding whose type has no `Nothing` (D12.5), the error names the fix: "absence (`Nothing`) can't be stored in `x: str`", with the hint "declare it as `str or Nothing`" (D12.27, assumed).
+- For D12.20, a call to a Python function is any call whose callee isn't a Geode function or struct known by name before running. Method calls (`obj.f(none)`) therefore count as Python calls; a Geode method that gets `none` still rejects it through its parameter type (D12.5) (D12.28, assumed).
+- Until the type checker exists, the D12.16 warning is given when the left side of `??` is a literal, the result of `!!`, or a variable or parameter whose written type has no `Nothing` (D12.29, assumed).
+- Until the type checker exists, D12.22 is checked before running for variables, for fields of variables whose written type is a struct, and for entries of variables written as `Dict[K, V]`. A field is otherwise checked when the `unset` runs (D15.11); other mappings aren't checked (D12.30, assumed).
 
 ### 3.5 `Never` and `NoReturn`
 
@@ -495,6 +500,8 @@ match event.type {
 - There are no guards (`if` in an arm) and no or-patterns yet (D14.13, assumed).
 - Until the type checker exists, a `match` counts as exhaustive for D5.9 when an arm is `_` or a `let` capture, or when the subject is a variable whose written type is a union of structs or classes (also through a `type` alias, and including a `catch` binding, D16.9), `bool`, or `T or Nothing`, and the arms cover every case with class patterns whose field parts are all `let` captures or `_` (see O51) (D14.14, assumed).
 - A value that no arm matches is a runtime error; Python would silently do nothing (see O51) (D14.15, assumed).
+- An absent subject matches only `Nothing`, `_` and `let` captures. Against a value or literal pattern it doesn't match, instead of being an error under D10.15 and D10.30, so arms for values and for `Nothing` can come in any order (D14.16, assumed).
+- For a struct, a field in a class pattern that the struct doesn't have is reported before running (D14.7). For a Python class it's reported when the arm is tried (D14.17, assumed).
 
 ## 8. Functions
 
@@ -549,6 +556,7 @@ struct Game {
 
 - A default value is any expression, and it's evaluated again every time it's used: on every call that leaves the parameter out, and for every new struct that leaves the field out. This applies to every default, mutable or not, so there's one rule and no shared mutable default as in Python (D5.20).
 - A default can't refer to other parameters of the same function, or to other fields of the same struct. Names in a default are looked up when the default is evaluated, so a module-level `let` is read at the time of the call (D5.21).
+- A default is checked in module scope: it may use module-level names and builtins, including ones declared further down the module, since it's only evaluated when it's used (D5.21) (D5.46, assumed).
 
 ### 8.4 No closures
 
@@ -681,6 +689,7 @@ origin.x = 1.0                               // error: `Point` is a const struct
 - An error struct can't be const: `const struct X extends Exception` is an error, because Python changes exceptions after they're raised (`__traceback__`, `__context__`, notes). D15.25 already rules out a Python base; this rule gives the specific message (D15.26).
 - A const struct can't define `__eq__`, because Python makes a class with its own `__eq__` unhashable unless it also defines `__hash__`, which isn't allowed (D15.22). See O37 (D15.27).
 - `geode.std.replace(value, field=...)` returns a copy of a struct with the given fields changed. It takes keyword arguments only and checks them like construction (D15.3, D15.11). It works on every struct and is the way to "change" a const struct. The name is provisional (O38) (D15.28).
+- At runtime a const struct accepts field assignment only while it's being created; afterwards assignment is an error (D15.23). Its `__hash__` combines its type and its field values, and its `__eq__` is the default one (D15.19, D15.27). `bytes`, allowed by D15.29, is written `use builtins.bytes`, since it isn't a builtin (D19.1) (D15.33, assumed).
 
 ### 10.6 Special methods
 
@@ -1015,8 +1024,8 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] Tests for every rule above
 - [x] Number literals, strings on one line, identifiers, keywords, `:=` and `...` (D17.6 to D17.8, D17.10 to D17.12)
 - [x] A terminator is inserted at the end of the file when the last token qualifies (D4.15)
-- [ ] `raise X from err` with an error-typed cause; `from x import y` is an error with a hint (D16.21, D16.22)
-- [ ] `unset` is a keyword, and `del` is reserved with a hint (D12.23)
+- [x] `raise X from err` with an error-typed cause; `from x import y` is an error with a hint (D16.21, D16.22)
+- [x] `unset` is a keyword, and `del` is reserved with a hint (D12.23)
 
 ### Phase 2: parser and AST
 
@@ -1095,11 +1104,14 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] The type of every `raise` is known, subclasses are covered, locally caught raises need no listing, and `try` needs a typed `catch` (D16.24 to D16.27)
 - [x] Words from other languages and Python builtins outside D19.1 give an error with a hint (D11.10, D19.9)
 - [x] Type-only names as values are an error (D19.8)
-- [ ] A default that refers to another parameter or field is an error (D5.21)
-- [ ] Keywords are accepted as names after `.`, as keyword-argument names and in `use` paths (D17.5)
-- [ ] The path check handles `if`/`else`, exhaustive `match` and calls to `NoReturn` functions, known from types only (D5.9, D5.22, D5.23)
-- [ ] Patterns: `let` captures, value patterns, `_` and class patterns by name; a bare type name and an unknown field are errors (D14.4 to D14.8)
-- [ ] `??` and `!!` parse at one precedence level, below arithmetic and above comparisons, grouping from the right (D12.16, D12.19)
+- [x] `unchecked` only as the value of a binding; D8.21 before running where types are written; generic Python classes taken apart (D8.23, D8.24)
+- [x] Calls to Python for `none`, the `??` warning and `unset` checks before the type checker (D12.28 to D12.30)
+- [x] Defaults are checked in module scope (D5.46)
+- [x] A default that refers to another parameter or field is an error (D5.21)
+- [x] Keywords are accepted as names after `.`, as keyword-argument names and in `use` paths (D17.5)
+- [x] The path check handles `if`/`else`, exhaustive `match` and calls to `NoReturn` functions, known from types only (D5.9, D5.22, D5.23)
+- [x] Patterns: `let` captures, value patterns, `_` and class patterns by name; a bare type name and an unknown field are errors (D14.4 to D14.8)
+- [x] `??` and `!!` parse at one precedence level, below arithmetic and above comparisons, grouping from the right (D12.16, D12.19)
 
 ### Phase 3: interpreter
 
@@ -1130,19 +1142,21 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] `with` binds the value of `__enter__()` (D16.28); interpreter errors and the Geode traceback (D16.23)
 - [x] A program runs its top-level statements; `sys.argv` holds the arguments (D18.20)
 - [x] Structs get the default `__eq__` only without their own or an inherited one (D15.32)
-- [ ] `const struct`: assigning a field is an error, and instances hash by their fields (D15.23)
-- [ ] A const struct field with an unhashable Geode type is an error (D15.29)
-- [ ] `const` on a field, a const struct extending a non-const base or an exception, an ordinary struct extending a const struct, and `__eq__` in a const struct are errors (D15.24 to D15.27)
-- [ ] Parameter and field defaults are evaluated again on every call and for every new struct (D5.20)
-- [ ] Runtime type checks follow D8.18: `isinstance` where possible, generics and unions taken apart, absence only for types `isinstance` refuses; a failed `typing` check explains why (D8.18, D8.19)
-- [ ] `unchecked` skips the type check but not the absence check, and is an error on Geode types (D8.20, D8.21)
-- [ ] `Any` as a type is an error with a hint (D8.22)
-- [ ] A `NoReturn` function that returns raises an error, also when called through a `NoReturn` function type (D12.13, D5.24)
-- [ ] `??` replaces only absence and evaluates its fallback lazily; `!!` raises `AbsentError` with its message (D12.14, D12.17)
-- [ ] `geode.std.py.none` used anywhere but as an argument to a Python function is an error (D12.20)
-- [ ] `unset` makes a variable, field or mapping value absent; the key stays (D12.21)
-- [ ] Structs are created with keyword arguments and have mutable fields (D15.3, D15.5)
-- [ ] Value patterns compare with strict `==`; class patterns match fields by name, with `let field` and `let field as name` (D14.5, D14.7)
+- [x] Absent subjects match only `Nothing`, `_` and captures; unknown fields of Python classes when the arm runs (D14.16, D14.17)
+- [x] Const structs freeze after creation and hash by type and fields (D15.33)
+- [x] `const struct`: assigning a field is an error, and instances hash by their fields (D15.23)
+- [x] A const struct field with an unhashable Geode type is an error (D15.29)
+- [x] `const` on a field, a const struct extending a non-const base or an exception, an ordinary struct extending a const struct, and `__eq__` in a const struct are errors (D15.24 to D15.27)
+- [x] Parameter and field defaults are evaluated again on every call and for every new struct (D5.20)
+- [x] Runtime type checks follow D8.18: `isinstance` where possible, generics and unions taken apart, absence only for types `isinstance` refuses; a failed `typing` check explains why (D8.18, D8.19)
+- [x] `unchecked` skips the type check but not the absence check, and is an error on Geode types (D8.20, D8.21)
+- [x] `Any` as a type is an error with a hint (D8.22)
+- [x] A `NoReturn` function that returns raises an error, also when called through a `NoReturn` function type (D12.13, D5.24)
+- [x] `??` replaces only absence and evaluates its fallback lazily; `!!` raises `AbsentError` with its message (D12.14, D12.17)
+- [x] `geode.std.py.none` used anywhere but as an argument to a Python function is an error (D12.20)
+- [x] `unset` makes a variable, field or mapping value absent; the key stays (D12.21)
+- [x] Structs are created with keyword arguments and have mutable fields (D15.3, D15.5)
+- [x] Value patterns compare with strict `==`; class patterns match fields by name, with `let field` and `let field as name` (D14.5, D14.7)
 
 ### Phase 4: Python interop
 
@@ -1167,8 +1181,8 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] Only the builtins of D19.1 and D19.2 are available without `use`; others through `use builtins.x` (D19.1 to D19.4)
 - [ ] A test that filters a pandas DataFrame with a boolean mask (D10.2)
 - [x] `same`, `replace`, `AbsentError`, `geode.std.py` and the other `geode.std.ops` and `geode.std.func` functions (D10.29)
-- [ ] `geode.std.replace` for a copy of a struct with changed fields (D15.28)
-- [ ] `AbsentError` in `geode.std`, extending `ValueError`, `geode.std.py.none` and `geode.std.py.unchecked` (D12.18, D12.20, D8.20)
+- [x] `geode.std.replace` for a copy of a struct with changed fields (D15.28)
+- [x] `AbsentError` in `geode.std`, extending `ValueError`, `geode.std.py.none` and `geode.std.py.unchecked` (D12.18, D12.20, D8.20)
 
 ### Phase 6: diagnostics and warnings
 
@@ -1182,7 +1196,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] The parser stops at the first error; later checks report them all; warnings don't stop a program (D11.5, D11.6)
 - [x] Unreachable-code, nested-partial and duplicate-mapping-key warnings as in D11.7 to D11.9
 - [x] The known resource functions for the `with` warning (D16.29)
-- [ ] Warning that a Python class used as a const struct field type may not be hashable (D15.30)
+- [x] Warning that a Python class used as a const struct field type may not be hashable (D15.30)
 
 ### Phase 7: type checker
 
