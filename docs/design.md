@@ -166,10 +166,11 @@ for s: int in scores { ... }
 - Pattern bindings never have a written type; the pattern already names it (`Circle(r)` gets `r`'s type from `Circle`). Writing one is an error (D8.6).
 - The one parameter without a written type is a method's `self` (D15.4).
 - Type checking (whether the types are actually correct) comes later, as part of the compiler work (D8.3). Until then, the interpreter reads the annotations at runtime to build the right collection (D8.2) and checks each loop element against the loop variable's type, which matters most when looping over Python objects (D8.7).
-- A runtime type check (D8.7, D12.5, D15.11) works from the declared type itself, decided once per declaration, not per value. Ordinary classes and `Protocol`s marked `@runtime_checkable` are checked with `isinstance`. Generics and unions are taken apart with `typing.get_origin` and `get_args`, and each part is checked by the same rule (`List[int]` checks `list`, then each element). Types that Python refuses to check with `isinstance`, such as a plain `Protocol`, `TypedDict`, `NewType`, `Literal` and `Any`, are only checked for absence (D8.18).
+- A runtime type check (D8.7, D12.5, D15.11) works from the declared type itself, decided once per declaration, not per value. Ordinary classes and `Protocol`s marked `@runtime_checkable` are checked with `isinstance`. Generics and unions are taken apart with `typing.get_origin` and `get_args`, and each part is checked by the same rule (`List[int]` checks `list`, then each element). Types that Python refuses to check with `isinstance`, such as a plain `Protocol`, `TypedDict`, `NewType` and `Literal`, are only checked for absence (D8.18).
 - Some `typing` classes accept `isinstance` but describe no real class, so the check fails for correct values: `open()` returns an `_io.TextIOWrapper`, which isn't a `typing.TextIO` at runtime. A failed check against a type from `typing` says so, and suggests the real class (`io.TextIOBase`) or `unchecked` (D8.19).
 - `geode.std.py.unchecked(value)` skips the runtime type check for one value: `Log(out=unchecked(open(path, "w")))`. It still checks for absence (D12.5). The type checker will treat it as a cast, like Python's `typing.cast` (D8.20).
 - `unchecked` belongs to Python interop, so it lives in `geode.std.py` and only makes sense with Python types. Using it where the declared type is a Geode type, such as a struct, `int`, `str`, `List[int]` or a union of these, is an error: those can always be checked, so code that only uses Geode never needs it (D8.21).
+- `Any` (`typing.Any`) isn't allowed as a type, also not for Python values whose type is hard to find. It would switch off the guarantees that written types give, and it's too easy to reach for, by people and especially by AI tools that can't quickly find a type. The error asks for the value's real type and points out that Python's `type(value)` shows it (D8.22).
 
 ### 3.2 Collections
 
@@ -832,9 +833,7 @@ These decisions were made earlier and later replaced. They're kept so that their
 | O36 | Relative imports (Python's `from . import x`). Geode's `super` already means the base class (D15.13), so Rust's `super::` doesn't fit. | Left for later. |
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | |
 | O41 | Structs as context managers: D15.22 forbids `__enter__` and `__exit__`, so a struct can't own a resource's setup and cleanup. Allow them next? | Found by the game on the `interpreter` branch. The workaround, `ExitStack` with `callback`, works but is clumsy. |
-| O47 | Tuple unpacking: `for i, x in enumerate(xs)` can't be written and needs indexing. Add typed unpacking, such as `for (i: int, x: str) in enumerate(xs)`, and in `let`? | Found by the game on the `interpreter` branch. |
-| O48 | Integer-heavy Python APIs are noisy: `/` always gives a `float`, so code for APIs such as pygame needs many `int(...)` calls. Make `floor_div` a builtin, or something else? | Found by the game on the `interpreter` branch. Workable as it is. |
-| O49 | Types of Python values can be hard to find (`pygame.key.get_pressed()` returns `pygame.key.ScancodeWrapper`). Document `Any` as an accepted type for Python values until the type checker exists? | Found by the game on the `interpreter` branch. `main` has no `Any` yet. |
+| O47 | Whether to add tuple unpacking, and if so where (`for`, `let`, function results) and in what form, given that every binding has a written type (D8.1). | Found by the game on the `interpreter` branch: `for i, x in enumerate(xs)` currently needs indexing. |
 | O50 | Typed captures: Python's `int(n)` pattern, which tests the type and binds the whole value, doesn't fit name-based class patterns (D14.7). Add `let n: int =>`, which mirrors `catch err: ValueError` (D16.7)? D8.6 says bindings have no written type. | |
 | O51 | What happens when no arm of a `match` matches: a runtime error (Python silently does nothing), and when a `match` counts as exhaustive before the type checker exists. | The interpreter assumed a runtime error (D14.9 there). |
 | O52 | String formatting: f-strings (`f"radius {r}"`) or another form of interpolation, format specs (`{x:.2f}`), escaping braces, and how they combine with the reduced escape set (D17.3, D17.4). | The spec has no string formatting yet; examples would otherwise need `+` and `str(...)`. |
@@ -963,6 +962,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Each loop element is checked against the loop variable's type (D8.7)
 - [ ] Runtime type checks follow D8.18: `isinstance` where possible, generics and unions taken apart, absence only for types `isinstance` refuses; a failed `typing` check explains why (D8.18, D8.19)
 - [ ] `unchecked` skips the type check but not the absence check, and is an error on Geode types (D8.20, D8.21)
+- [ ] `Any` as a type is an error with a hint (D8.22)
 - [ ] A `NoReturn` function that returns raises an error, also when called through a `NoReturn` function type (D12.13, D5.24)
 - [ ] `??` replaces only absence and evaluates its fallback lazily; `!!` raises `AbsentError` with its message (D12.14, D12.17)
 - [ ] `geode.std.py.none` used anywhere but as an argument to a Python function is an error (D12.20)
