@@ -409,7 +409,7 @@ greet("Ada", greeting="Hi")
 
 - Inside a call's argument list, `name=value` is a keyword argument: `print(x = 5)` passes `x` to `print`; it never assigns (D6.12).
 - A keyword argument the called function doesn't take is an error. For a Geode function it's reported before the program runs; for a Python function it's reported at the call, from Python's own `TypeError` (D6.13).
-- Calls to Geode functions and structs that are known before running (by plain name, at module level) are checked for unknown keyword arguments (D6.13), missing arguments, too many positional arguments, and keyword use of positional-only parameters. Other calls are checked when they run (D5.32, assumed).
+- Calls to Geode functions and structs that are known before running (by plain name, at module level) are checked for unknown keyword arguments (D6.13), missing arguments, too many positional arguments, and keyword use of positional-only parameters. Other calls are checked when they run (D5.45, assumed).
 - Only a call can be used as an expression statement: `x + 1` on its own line is an error ("this expression has no effect"). Strict, and it catches an expression broken across lines the wrong way (D4.23, assumed).
 
 ### 6.6 Indexing and slices
@@ -516,10 +516,12 @@ fn log(level: str, message: str) -> Nothing {
 - Functions always return through an explicit `return`. There are no implicit returns from a function's last expression (D5.1).
 - Every path through a function ends in an explicit `return`, including in a function with return type `Nothing`, which uses a bare `return`. The `return` doesn't have to be the last statement: an `if`/`else` or a `match` whose branches all return also counts. Because a function can return early, this keeps every exit visible. A function that can reach its end without returning is an error. `NoReturn` functions are the exception: they never end normally (D12.11) (D5.7).
 - Checking D5.7 needs a flow analysis: `if` without `else` doesn't cover every path, a `match` covers every path only when it is exhaustive, and a call to a `NoReturn` function ends its path (D5.9).
+- Whether a call is to a `NoReturn` function is decided from types only: the callee is a Geode function declared `-> NoReturn`, or a name declared with a function type that returns `NoReturn`. That also covers a Python function given such a type: `const exit: fn(status: int, /) -> NoReturn = sys.exit`. Geode doesn't read Python's annotations and keeps no list of known functions (D5.22).
+- A Python function that never returns but has no such type, such as `sys.exit` used directly, doesn't end a path: a `return` after the call is still required (D5.23).
+- A call whose type says `NoReturn` but that does return is an error at runtime, as in D12.13 (D5.24).
 - Code after a `return` in the same block gives an unreachable-code warning. This catches `return` on its own line followed by the intended value on the next line, which returns absence (D12.9) (D4.11).
-- Return statements are checked against the return type before running: `return value` in a `-> Nothing` function, a bare `return` when the return type has no `Nothing` (D12.9), and any `return` in a `NoReturn` function are errors (D5.24, assumed).
-- Until the type checker exists, the flow analysis (D5.9) recognizes a call to a `NoReturn` function only when it's a statement that calls, by plain name, a module-level `fn` declared `-> NoReturn` (with or without `raises`) or the builtin `assert_never`. Imported functions aren't recognized yet (D5.25, assumed).
-- A `loop` with no `break` for it ends its path for D5.7: it can only be left through `return` or `raise`. For the same check, a `try` ends its path when its block and every `catch` block do, and a `with` when its block does (D5.26, assumed).
+- Return statements are checked against the return type before running: `return value` in a `-> Nothing` function, a bare `return` when the return type has no `Nothing` (D12.9), and any `return` in a `NoReturn` function are errors (D5.37, assumed).
+- A `loop` with no `break` for it ends its path for D5.7: it can only be left through `return` or `raise`. For the same check, a `try` ends its path when its block and every `catch` block do, and a `with` when its block does (D5.39, assumed).
 
 ### 8.2 Parameters
 
@@ -530,7 +532,7 @@ fn clamp(value: float, /, low: float, high: float, *, strict: bool = False) -> f
 
 - Parameters may have default values, as in Python: `fn greet(name: str, greeting: str = "Hello") -> Nothing`. Parameters with defaults come after those without (D5.10).
 - Parameters follow Python's `/` and `*` markers, in declarations and in function types: parameters before `/` are positional-only, parameters after `*` are keyword-only, and the others can be passed either way. `fn f(a: int, /, b: int, *, c: int)` (D5.11).
-- There are no `*args` and `**kwargs`, in declarations or at call sites; the bare `*` marker of D5.11 is the only `*` in a parameter list. Python functions that take variadic arguments can still be called with several arguments (D5.22, assumed).
+- There are no `*args` and `**kwargs`, in declarations or at call sites; the bare `*` marker of D5.11 is the only `*` in a parameter list. Python functions that take variadic arguments can still be called with several arguments (D5.35, assumed).
 
 ### 8.3 Default values
 
@@ -610,7 +612,7 @@ p.x = 6.0
 - Structs are strict about data types: creating a struct or assigning a field checks the value against the field's declared type, and a mismatch is an error. Values are never converted: `Point(x="1.0")` is an error, not `1.0` (D15.11).
 - Strictness details: `bool` isn't accepted for an `int` or `float` field, even though Python treats `bool` as an `int`; `int` is accepted for a `float` field; collection fields are checked element by element (`List[int]`, `Dict[str, int]`) (D15.12).
 - Structs are real Python classes at runtime, in the interpreter too, with `__annotations__` holding real Python types, so Python libraries that inspect classes work with them (D15.14).
-- Every `fn` inside a `struct` is a method and takes `self` first; there are no static methods yet. `self` can't be reassigned (D5.23, assumed).
+- Every `fn` inside a `struct` is a method and takes `self` first; there are no static methods yet. `self` can't be reassigned (D5.36, assumed).
 - At runtime a struct is a Python `@dataclass(kw_only=True)`, so it fits D15.14 (see O23). Its generated `__eq__` follows D15.19 and D10.31; for Python callers, comparing with a different type returns `NotImplemented` instead of raising. Assigning a field checks its type (D15.11), and assigning an unknown field is an error. A const struct (D15.23) also gets a `__hash__` over its fields and rejects field assignment once it's created (D15.16, assumed).
 
 ### 10.2 Variants
@@ -793,7 +795,7 @@ use geode.std.ops.(
 - Re-exporting (Rust's `pub use`) is designed together with module exports (O16). There's no `mod` declaration: modules come from files, as in Python (D18.9).
 - There are no relative imports for now (see O36): every `use` path starts from a top-level module on `sys.path`, which includes the program's directory (D18.21, assumed).
 - An item in a `use` group is a single name, `self`, or either of them with `as`. Groups don't nest. A trailing comma is allowed (D18.22, assumed).
-- `use` is only allowed at module level (D5.27) (D18.23, assumed).
+- `use` is only allowed at module level (D5.40) (D18.23, assumed).
 - Every module-level name is visible to modules that `use` it, as in Python, until module exports are designed (O16). Module-level names and builtins can be shadowed inside functions (D13.6) (D18.17, assumed).
 
 ### 12.2 Finding modules
@@ -815,7 +817,7 @@ print(main_score(sys.argv[1:]))          // top-level statements run in order
 ```
 
 - A program is its module: `geo file.geo` runs the top-level statements from top to bottom. There's no `main` function. Extra command-line arguments are in `sys.argv` (D18.20, assumed).
-- `fn`, `struct`, `type` and `use` appear only at module level (methods are the only functions inside a struct). `fn`, `struct` and `type` are hoisted, so they can be used above their declaration. `let`, `const` and `use` must come before their first use in top-level code; a function that reads a module-level variable that isn't initialized yet gets a runtime error (D5.27, assumed).
+- `fn`, `struct`, `type` and `use` appear only at module level (methods are the only functions inside a struct). `fn`, `struct` and `type` are hoisted, so they can be used above their declaration. `let`, `const` and `use` must come before their first use in top-level code; a function that reads a module-level variable that isn't initialized yet gets a runtime error (D5.40, assumed).
 
 ## 13. Builtins and the standard library
 
@@ -952,10 +954,11 @@ These decisions were made earlier and later replaced. They're kept so that their
 | D14.10 | The patterns are: wildcard `_`, capture `name`, literals (numbers, negative numbers, strings, `True`, `False`), `Nothing`, and class patterns `Circle(r)`, `Point(x, y)`, `Point(x=0.0, y=py)` and `Circle()`. Positional sub-patterns follow the field order (D15.6). Literal patterns follow D10.15: `1` doesn't match `True`. | An interpreter assumption, replaced by D14.4 to D14.7. |
 | D14.11 | A bare name in a pattern is always a capture, except `_` and `Nothing`. A bare struct or type name (`Circle =>`) is an error that suggests `Circle()`, which avoids Python's silent-capture trap. | An interpreter assumption, replaced by D14.4, D14.5, D14.8. |
 | D14.12 | A builtin type in a class pattern matches the type and binds the whole value, as in Python: `int(n)`. Following D8.10, `int()` doesn't match `True`. | An interpreter assumption, replaced by D14.7 (see O50). |
-| D5.28 | `MISSING` and its type `Missing` are part of the language, like `Nothing`: they need no `use`. At runtime `MISSING` is a single poisoned object (D5.19). | An interpreter assumption, replaced by D5.20. |
-| D5.29 | `MISSING` is only allowed as a parameter default. Struct fields don't need it, because a field default is evaluated again for every struct (D15.17). | An interpreter assumption, replaced by D5.20. |
-| D5.30 | A default is a literal: a number (also negative), a string, `True`, `False`, a `Tuple` literal of these (`= [0, 0]` for a `Tuple` parameter) or `MISSING`. A name, even of a `const`, isn't allowed (D5.13). | An interpreter assumption, replaced by D5.20, D5.21. |
-| D5.31 | Before the type checker exists, the D5.15 check knows that a parameter is replaced after `if p is Missing { p = ... }`, inside `if p is not Missing { ... }`, and after `if p is Missing { return }` (or `raise`). Any other read of the parameter while it may still be `MISSING` is an error. | An interpreter assumption, replaced by D5.20. |
+| D5.38 | Until the type checker exists, the flow analysis (D5.9) recognizes a call to a `NoReturn` function only when it's a statement that calls, by plain name, a module-level `fn` declared `-> NoReturn` (with or without `raises`) or the builtin `assert_never`. Imported functions aren't recognized yet. | An interpreter assumption, replaced by D5.22, D5.23. |
+| D5.41 | `MISSING` and its type `Missing` are part of the language, like `Nothing`: they need no `use`. At runtime `MISSING` is a single poisoned object (D5.19). | An interpreter assumption, replaced by D5.20. |
+| D5.42 | `MISSING` is only allowed as a parameter default. Struct fields don't need it, because a field default is evaluated again for every struct (D15.17). | An interpreter assumption, replaced by D5.20. |
+| D5.43 | A default is a literal: a number (also negative), a string, `True`, `False`, a `Tuple` literal of these (`= [0, 0]` for a `Tuple` parameter) or `MISSING`. A name, even of a `const`, isn't allowed (D5.13). | An interpreter assumption, replaced by D5.20, D5.21. |
+| D5.44 | Before the type checker exists, the D5.15 check knows that a parameter is replaced after `if p is Missing { p = ... }`, inside `if p is not Missing { ... }`, and after `if p is Missing { return }` (or `raise`). Any other read of the parameter while it may still be `MISSING` is an error. | An interpreter assumption, replaced by D5.20. |
 | D15.15 | There are no `const` fields and no frozen structs for now: all fields are mutable (D15.5), and structs aren't hashable, so they can't go in a `Set` or be mapping keys (see O21). | An interpreter assumption, replaced by D15.23 to D15.30. |
 | D15.17 | A field default is evaluated again for every new struct, so `tags: List[str] = []` never shares one list between structs. Defaults may only use module-level names. | An interpreter assumption, replaced by D5.20. |
 | D16.30 | An error raised inside a `catch` block keeps the caught error as its context, as Python does automatically. There's no `raise ... from` form yet. | An interpreter assumption, replaced by D16.21. |
@@ -972,7 +975,6 @@ These decisions were made earlier and later replaced. They're kept so that their
 | O36 | Relative imports (Python's `from . import x`). Geode's `super` already means the base class (D15.13), so Rust's `super::` doesn't fit. | Left for later. Assumed for the interpreter: D18.21. |
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | Assumed for the interpreter: D18.17. |
 | O41 | Structs as context managers: D15.22 forbids `__enter__` and `__exit__`, so a struct can't own a resource's setup and cleanup. Allow them next? | Found by the game on the `interpreter` branch. The workaround, `ExitStack` with `callback`, works but is clumsy. |
-| O46 | Imported `NoReturn` functions such as `sys.exit` don't end a path for D5.7, so a `return` is still required after them. Use a list of known functions until the type checker exists? | Found by the game on the `interpreter` branch. Assumed for the interpreter: D5.25. |
 | O47 | Tuple unpacking: `for i, x in enumerate(xs)` can't be written and needs indexing. Add typed unpacking, such as `for (i: int, x: str) in enumerate(xs)`, and in `let`? | Found by the game on the `interpreter` branch. Assumed for the interpreter: D6.15. |
 | O48 | Integer-heavy Python APIs are noisy: `/` always gives a `float`, so code for APIs such as pygame needs many `int(...)` calls. Make `floor_div` a builtin, or something else? | Found by the game on the `interpreter` branch. Workable as it is. |
 | O49 | Types of Python values can be hard to find (`pygame.key.get_pressed()` returns `pygame.key.ScancodeWrapper`). Document `Any` as an accepted type for Python values until the type checker exists? | Found by the game on the `interpreter` branch. `main` has no `Any` yet. Assumed for the interpreter: D8.11. |
@@ -1047,7 +1049,6 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] Explicit `return` (D5.1)
 - [x] `fn` declarations and `fn(...) -> T` function types (D5.3)
 - [x] A function with a path that reaches its end without `return` is an error, including `-> Nothing` functions; `NoReturn` functions are exempt (D5.7)
-- [x] The path check handles `if`/`else`, exhaustive `match` and calls to `NoReturn` functions (D5.9)
 - [x] `for` and `loop`, with `break` and `continue`; `while` is not a keyword (D5.8)
 - [x] An anonymous `fn` literal is an error (D5.4)
 - [x] A nested function declaration is an error (D5.6)
@@ -1081,10 +1082,10 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] `|` anywhere else in an expression is an error (D10.1)
 - [x] Tests for every rule above, including error messages
 - [x] A line that starts with an operator, `;` inside brackets, `else if`, bare blocks, `break`/`continue` rules and calls as the only expression statements (D4.18 to D4.23)
-- [x] No `*args`; methods take `self` first; return statements are checked against the return type (D5.22 to D5.24)
-- [x] The flow analysis recognizes `NoReturn` calls, endless `loop`s, `try` and `with` (D5.25, D5.26)
-- [x] `fn`, `struct`, `type` and `use` only at module level, with hoisting (D5.27, D18.23)
-- [x] Calls to known Geode functions and structs are checked before running (D5.32)
+- [x] No `*args`; methods take `self` first; return statements are checked against the return type (D5.35 to D5.37)
+- [x] The flow analysis knows that endless `loop`s, `try` and `with` end a path (D5.39)
+- [x] `fn`, `struct`, `type` and `use` only at module level, with hoisting (D5.40, D18.23)
+- [x] Calls to known Geode functions and structs are checked before running (D5.45)
 - [x] Assignment targets, no tuple unpacking, no reassigning module-level variables in functions, `const` needs a value (D6.14 to D6.17)
 - [x] Builtin type names, lowercase collection types rejected, any type in `type` aliases, parentheses in types (D8.8, D8.9, D8.14, D8.15)
 - [x] Operator precedence, no unary `+`, `is` with a single type, slices, `x is y` hint (D10.19, D10.22, D10.24, D10.27, D10.33)
@@ -1097,6 +1098,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] Type-only names as values are an error (D19.8)
 - [ ] A default that refers to another parameter or field is an error (D5.21)
 - [ ] Keywords are accepted as names after `.`, as keyword-argument names and in `use` paths (D17.5)
+- [ ] The path check handles `if`/`else`, exhaustive `match` and calls to `NoReturn` functions, known from types only (D5.9, D5.22, D5.23)
 - [ ] Patterns: `let` captures, value patterns, `_` and class patterns by name; a bare type name and an unknown field are errors (D14.4 to D14.8)
 - [ ] `??` and `!!` parse at one precedence level, below arithmetic and above comparisons, grouping from the right (D12.16, D12.19)
 
@@ -1115,7 +1117,6 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] A keyword argument the function doesn't take is an error (D6.13)
 - [x] Calling a partial with a keyword it already bound is an error (D9.8)
 - [x] Each loop element is checked against the loop variable's type (D8.7)
-- [x] A `NoReturn` function that returns raises an error (D12.13)
 - [x] `raise` raises a Python exception, `catch` clauses run in order, and uncaught errors propagate (D16.1, D16.7)
 - [x] `with` calls `__exit__` when the block ends, also on errors (D16.15)
 - [x] `geo file.geo` runs a program (D1.3)
@@ -1136,6 +1137,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Parameter and field defaults are evaluated again on every call and for every new struct (D5.20)
 - [ ] Runtime type checks follow D8.18: `isinstance` where possible, generics and unions taken apart, absence only for types `isinstance` refuses; a failed `typing` check explains why (D8.18, D8.19)
 - [ ] `unchecked` skips the type check but not the absence check, and is an error on Geode types (D8.20, D8.21)
+- [ ] A `NoReturn` function that returns raises an error, also when called through a `NoReturn` function type (D12.13, D5.24)
 - [ ] `??` replaces only absence and evaluates its fallback lazily; `!!` raises `AbsentError` with its message (D12.14, D12.17)
 - [ ] `geode.std.py.none` used anywhere but as an argument to a Python function is an error (D12.20)
 - [ ] `unset` makes a variable, field or mapping value absent; the key stays (D12.21)
