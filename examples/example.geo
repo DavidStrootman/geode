@@ -528,6 +528,7 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // fn stop() -> Never { ... }           use `-> NoReturn` (D12.12)
 // Circle(let r: float) => { ... }      pattern bindings have no type (D8.6)
 // let n: int = unchecked(count)        `unchecked` is only for Python types (D8.21)
+// let keys: Any = pygame.key.get_pressed()   no `Any`: write the real type (D8.22)
 // Circle(r) => { ... }                 `r` is a value pattern here; write `let r` to bind (D14.4)
 // Circle => { ... }                    a bare type name; write `Circle()` (D14.8)
 // Circle(let radius) => { ... }        `Circle` has no field `radius`; use `let r as radius` (D14.7)

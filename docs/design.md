@@ -176,14 +176,14 @@ for s: int in scores { ... }
 - Pattern bindings never have a written type; the pattern already names it (`Circle(r)` gets `r`'s type from `Circle`). Writing one is an error (D8.6).
 - The one parameter without a written type is a method's `self` (D15.4).
 - Type checking (whether the types are actually correct) comes later, as part of the compiler work (D8.3). Until then, the interpreter reads the annotations at runtime to build the right collection (D8.2) and checks each loop element against the loop variable's type, which matters most when looping over Python objects (D8.7).
-- A runtime type check (D8.7, D12.5, D15.11) works from the declared type itself, decided once per declaration, not per value. Ordinary classes and `Protocol`s marked `@runtime_checkable` are checked with `isinstance`. Generics and unions are taken apart with `typing.get_origin` and `get_args`, and each part is checked by the same rule (`List[int]` checks `list`, then each element). Types that Python refuses to check with `isinstance`, such as a plain `Protocol`, `TypedDict`, `NewType`, `Literal` and `Any`, are only checked for absence (D8.18).
+- A runtime type check (D8.7, D12.5, D15.11) works from the declared type itself, decided once per declaration, not per value. Ordinary classes and `Protocol`s marked `@runtime_checkable` are checked with `isinstance`. Generics and unions are taken apart with `typing.get_origin` and `get_args`, and each part is checked by the same rule (`List[int]` checks `list`, then each element). Types that Python refuses to check with `isinstance`, such as a plain `Protocol`, `TypedDict`, `NewType` and `Literal`, are only checked for absence (D8.18).
 - Some `typing` classes accept `isinstance` but describe no real class, so the check fails for correct values: `open()` returns an `_io.TextIOWrapper`, which isn't a `typing.TextIO` at runtime. A failed check against a type from `typing` says so, and suggests the real class (`io.TextIOBase`) or `unchecked` (D8.19).
 - `geode.std.py.unchecked(value)` skips the runtime type check for one value: `Log(out=unchecked(open(path, "w")))`. It still checks for absence (D12.5). The type checker will treat it as a cast, like Python's `typing.cast` (D8.20).
 - `unchecked` belongs to Python interop, so it lives in `geode.std.py` and only makes sense with Python types. Using it where the declared type is a Geode type, such as a struct, `int`, `str`, `List[int]` or a union of these, is an error: those can always be checked, so code that only uses Geode never needs it (D8.21).
-- The builtin type names are `int`, `float`, `str`, `bool`, `List[T]`, `Set[T]`, `Tuple[A, B, ...]`, `Dict[K, V]`, `Iterable[T]`, `Any`, `Nothing`, `Never` and `NoReturn`. Structs, type aliases, function types and any Python class (`pd.DataFrame`, `use builtins.bytes`) are types too (D8.8, assumed).
+- `Any` (`typing.Any`) isn't allowed as a type, also not for Python values whose type is hard to find. It would switch off the guarantees that written types give, and it's too easy to reach for, by people and especially by AI tools that can't quickly find a type. The error asks for the value's real type and points out that Python's `type(value)` shows it (D8.22).
+- The builtin type names are `int`, `float`, `str`, `bool`, `List[T]`, `Set[T]`, `Tuple[A, B, ...]`, `Dict[K, V]`, `Iterable[T]`, `Nothing`, `Never` and `NoReturn`. Structs, type aliases, function types and any Python class (`pd.DataFrame`, `use builtins.bytes`) are types too (D8.8, assumed).
 - The lowercase `list`, `set`, `tuple` and `dict` are conversion functions (`list(filter(...))`), not types: `let xs: list = ...` is an error that suggests `List`. One spelling per type (D8.9, assumed).
 - `bool` isn't accepted where an `int` or `float` is declared, but `int` is accepted for `float`, everywhere a type is checked (the same rule D15.12 gives for struct fields): `let x: int = True` is an error, `let y: float = 2` is fine (D8.10, assumed).
-- `Any` accepts every value except absence; `Any or Nothing` accepts everything. This keeps D12.5 even for untyped Python values (D8.11, assumed).
 - Until the type checker exists, the interpreter checks every binding against its type: `let` and `const`, assignment to a declared variable, struct fields (at creation and on assignment), parameters, return values, loop variables (D8.7), `catch` bindings and `with` bindings (D8.12, assumed).
 - Runtime type checks are deep for collections: `List[int]` checks every element, `Dict[K, V]` every key and value, `Tuple[A, B]` the length and each item. `Iterable[T]` only checks that the value is iterable, since checking would consume it (D8.13, assumed).
 
@@ -827,7 +827,7 @@ print(main_score(sys.argv[1:]))          // top-level statements run in order
 - The common exception classes are builtins too, so `raise` and `catch` need no `use`: `Exception`, `ValueError`, `TypeError`, `KeyError`, `IndexError`, `RuntimeError`, `OSError` (D19.2).
 - Python builtins outside this set aren't available by name. Some are replaced by Geode features: `isinstance`/`issubclass` by `is` (D10.13), `id` and identity by `geode.std.same` (D10.14), `pow` by `**`. Dynamic ones are left out on purpose: `eval`, `exec`, `compile`, `globals`, `locals`, `vars`, `getattr`, `setattr`, `delattr`, `hasattr`, `__import__` (D19.3).
 - Any other Python builtin can still be used explicitly through the `builtins` module: `use builtins.hex` (D19.4).
-- Type-only names used as values are an error: "`Nothing` is a type, not a value" (D12.1), and likewise for `List`, `Set`, `Tuple`, `Dict`, `Iterable`, `Any`, `Never` and `NoReturn` (D19.8, assumed).
+- Type-only names used as values are an error: "`Nothing` is a type, not a value" (D12.1), and likewise for `List`, `Set`, `Tuple`, `Dict`, `Iterable`, `Never` and `NoReturn` (D19.8, assumed).
 - A Python builtin that isn't in D19.1 or D19.2 gets an error with a hint: `use builtins.hex`, or the Geode replacement from D19.3 (`is`, `geode.std.same`, `**`) (D19.9, assumed).
 
 ### 13.2 The standard library
@@ -947,6 +947,7 @@ These decisions were made earlier and later replaced. They're kept so that their
 | D19.6 | The builtin functions are Python's common builtins, without `isinstance`, `type`, `id`, `getattr`, `setattr`, `eval`, `exec` and `globals`. | An interpreter assumption, replaced by D19.1, D19.3. |
 | D19.7 | `assert_never` is a builtin. | An interpreter assumption, replaced by D19.1. |
 | D17.13 | After `.` (attributes and `use` paths) and as the name of a keyword argument, a Geode keyword that isn't a Python keyword is accepted as a name: `event.type`, `f(type=1)`, `re.match`. Python libraries use these names, and they can't be ambiguous there. | An interpreter assumption, replaced by D17.5. |
+| D8.11 | `Any` accepts every value except absence; `Any or Nothing` accepts everything. This keeps D12.5 even for untyped Python values. | An interpreter assumption, replaced by D8.22. |
 | D8.17 | Classes from Python's `typing` module (`use typing.TextIO`, `typing.BinaryIO`) only describe a value for the type checker; at runtime they only check that the value isn't absent. `open()` returns an `io.TextIOWrapper`, which isn't an instance of `typing.TextIO`. | An interpreter assumption, replaced by D8.18 to D8.20. |
 | D12.24 | `None` is passed into Python (D12.7) with `geode.std.nothing.none`, a constant holding `None`: `use geode.std.nothing.none`, then `sorted(xs, key=none)`. | An interpreter assumption, replaced by D12.20. |
 | D12.25 | A variable is made absent by assigning `geode.std.nothing.none`; there's no `clear` statement. | An interpreter assumption, replaced by D12.21. |
@@ -975,9 +976,7 @@ These decisions were made earlier and later replaced. They're kept so that their
 | O36 | Relative imports (Python's `from . import x`). Geode's `super` already means the base class (D15.13), so Rust's `super::` doesn't fit. | Left for later. Assumed for the interpreter: D18.21. |
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | Assumed for the interpreter: D18.17. |
 | O41 | Structs as context managers: D15.22 forbids `__enter__` and `__exit__`, so a struct can't own a resource's setup and cleanup. Allow them next? | Found by the game on the `interpreter` branch. The workaround, `ExitStack` with `callback`, works but is clumsy. |
-| O47 | Tuple unpacking: `for i, x in enumerate(xs)` can't be written and needs indexing. Add typed unpacking, such as `for (i: int, x: str) in enumerate(xs)`, and in `let`? | Found by the game on the `interpreter` branch. Assumed for the interpreter: D6.15. |
-| O48 | Integer-heavy Python APIs are noisy: `/` always gives a `float`, so code for APIs such as pygame needs many `int(...)` calls. Make `floor_div` a builtin, or something else? | Found by the game on the `interpreter` branch. Workable as it is. |
-| O49 | Types of Python values can be hard to find (`pygame.key.get_pressed()` returns `pygame.key.ScancodeWrapper`). Document `Any` as an accepted type for Python values until the type checker exists? | Found by the game on the `interpreter` branch. `main` has no `Any` yet. Assumed for the interpreter: D8.11. |
+| O47 | Whether to add tuple unpacking, and if so where (`for`, `let`, function results) and in what form, given that every binding has a written type (D8.1). | Found by the game on the `interpreter` branch: `for i, x in enumerate(xs)` currently needs indexing. Assumed for the interpreter: D6.15. |
 | O50 | Typed captures: Python's `int(n)` pattern, which tests the type and binds the whole value, doesn't fit name-based class patterns (D14.7). Add `let n: int =>`, which mirrors `catch err: ValueError` (D16.7)? D8.6 says bindings have no written type. | |
 | O51 | What happens when no arm of a `match` matches: a runtime error (Python silently does nothing), and when a `match` counts as exhaustive before the type checker exists. | The interpreter assumed a runtime error (D14.9 there). Assumed for the interpreter: D14.14, D14.15. |
 | O52 | String formatting: f-strings (`f"radius {r}"`) or another form of interpolation, format specs (`{x:.2f}`), escaping braces, and how they combine with the reduced escape set (D17.3, D17.4). | The spec has no string formatting yet; examples would otherwise need `+` and `str(...)`. Assumed for the interpreter: D17.8. |
@@ -1122,7 +1121,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [x] `geo file.geo` runs a program (D1.3)
 - [x] Every program in `examples/` runs, with its output checked by tests
 - [x] Literals get their collection type wherever a declared type is known, and are `list`/`dict` elsewhere; ambiguous unions and `[]` for a `Dict` are errors (D7.7 to D7.10)
-- [x] Every binding is checked against its type, deeply for collections; `bool` isn't `int` or `float`, `int` is accepted for `float`; `Any` excludes absence; function types and Python classes (D8.10 to D8.13, D8.16)
+- [x] Every binding is checked against its type, deeply for collections; `bool` isn't `int` or `float`, `int` is accepted for `float`; function types and Python classes (D8.10, D8.12, D8.13, D8.16)
 - [x] Partials enforce D9.8 for Python callers too (D9.11)
 - [x] Absence compares only with absence, and the compatibility rules of D10.31 (D10.30, D10.31)
 - [x] The absence error names the fix (D12.27)
@@ -1137,6 +1136,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Parameter and field defaults are evaluated again on every call and for every new struct (D5.20)
 - [ ] Runtime type checks follow D8.18: `isinstance` where possible, generics and unions taken apart, absence only for types `isinstance` refuses; a failed `typing` check explains why (D8.18, D8.19)
 - [ ] `unchecked` skips the type check but not the absence check, and is an error on Geode types (D8.20, D8.21)
+- [ ] `Any` as a type is an error with a hint (D8.22)
 - [ ] A `NoReturn` function that returns raises an error, also when called through a `NoReturn` function type (D12.13, D5.24)
 - [ ] `??` replaces only absence and evaluates its fallback lazily; `!!` raises `AbsentError` with its message (D12.14, D12.17)
 - [ ] `geode.std.py.none` used anywhere but as an argument to a Python function is an error (D12.20)
