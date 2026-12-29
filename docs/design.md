@@ -454,6 +454,9 @@ fn log(level: str, message: str) -> Nothing {
 - Functions always return through an explicit `return`. There are no implicit returns from a function's last expression (D5.1).
 - Every path through a function ends in an explicit `return`, including in a function with return type `Nothing`, which uses a bare `return`. The `return` doesn't have to be the last statement: an `if`/`else` or a `match` whose branches all return also counts. Because a function can return early, this keeps every exit visible. A function that can reach its end without returning is an error. `NoReturn` functions are the exception: they never end normally (D12.11) (D5.7).
 - Checking D5.7 needs a flow analysis: `if` without `else` doesn't cover every path, a `match` covers every path only when it is exhaustive, and a call to a `NoReturn` function ends its path (D5.9).
+- Whether a call is to a `NoReturn` function is decided from types only: the callee is a Geode function declared `-> NoReturn`, or a name declared with a function type that returns `NoReturn`. That also covers a Python function given such a type: `const exit: fn(status: int, /) -> NoReturn = sys.exit`. Geode doesn't read Python's annotations and keeps no list of known functions (D5.22).
+- A Python function that never returns but has no such type, such as `sys.exit` used directly, doesn't end a path: a `return` after the call is still required (D5.23).
+- A call whose type says `NoReturn` but that does return is an error at runtime, as in D12.13 (D5.24).
 - Code after a `return` in the same block gives an unreachable-code warning. This catches `return` on its own line followed by the intended value on the next line, which returns absence (D12.9) (D4.11).
 
 ### 8.2 Parameters
@@ -829,7 +832,6 @@ These decisions were made earlier and later replaced. They're kept so that their
 | O36 | Relative imports (Python's `from . import x`). Geode's `super` already means the base class (D15.13), so Rust's `super::` doesn't fit. | Left for later. |
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | |
 | O41 | Structs as context managers: D15.22 forbids `__enter__` and `__exit__`, so a struct can't own a resource's setup and cleanup. Allow them next? | Found by the game on the `interpreter` branch. The workaround, `ExitStack` with `callback`, works but is clumsy. |
-| O46 | Imported `NoReturn` functions such as `sys.exit` don't end a path for D5.7, so a `return` is still required after them. Use a list of known functions until the type checker exists? | Found by the game on the `interpreter` branch. |
 | O47 | Tuple unpacking: `for i, x in enumerate(xs)` can't be written and needs indexing. Add typed unpacking, such as `for (i: int, x: str) in enumerate(xs)`, and in `let`? | Found by the game on the `interpreter` branch. |
 | O48 | Integer-heavy Python APIs are noisy: `/` always gives a `float`, so code for APIs such as pygame needs many `int(...)` calls. Make `floor_div` a builtin, or something else? | Found by the game on the `interpreter` branch. Workable as it is. |
 | O49 | Types of Python values can be hard to find (`pygame.key.get_pressed()` returns `pygame.key.ScancodeWrapper`). Document `Any` as an accepted type for Python values until the type checker exists? | Found by the game on the `interpreter` branch. `main` has no `Any` yet. |
@@ -904,7 +906,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Explicit `return` (D5.1)
 - [ ] `fn` declarations and `fn(...) -> T` function types (D5.3)
 - [ ] A function with a path that reaches its end without `return` is an error, including `-> Nothing` functions; `NoReturn` functions are exempt (D5.7)
-- [ ] The path check handles `if`/`else`, exhaustive `match` and calls to `NoReturn` functions (D5.9)
+- [ ] The path check handles `if`/`else`, exhaustive `match` and calls to `NoReturn` functions, known from types only (D5.9, D5.22, D5.23)
 - [ ] `for` and `loop`, with `break` and `continue`; `while` is not a keyword (D5.8)
 - [ ] An anonymous `fn` literal is an error (D5.4)
 - [ ] A nested function declaration is an error (D5.6)
@@ -961,7 +963,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Each loop element is checked against the loop variable's type (D8.7)
 - [ ] Runtime type checks follow D8.18: `isinstance` where possible, generics and unions taken apart, absence only for types `isinstance` refuses; a failed `typing` check explains why (D8.18, D8.19)
 - [ ] `unchecked` skips the type check but not the absence check, and is an error on Geode types (D8.20, D8.21)
-- [ ] A `NoReturn` function that returns raises an error (D12.13)
+- [ ] A `NoReturn` function that returns raises an error, also when called through a `NoReturn` function type (D12.13, D5.24)
 - [ ] `??` replaces only absence and evaluates its fallback lazily; `!!` raises `AbsentError` with its message (D12.14, D12.17)
 - [ ] `geode.std.py.none` used anywhere but as an argument to a Python function is an error (D12.20)
 - [ ] `unset` makes a variable, field or mapping value absent; the key stays (D12.21)
