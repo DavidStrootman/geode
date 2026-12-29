@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from geode.diagnostics import GeodeRuntimeError, GeodeTypeError
 from geode.interpreter.types import (
+    AbsenceOnlyT,
     AnyT,
     ClassT,
     DictT,
@@ -24,16 +25,20 @@ from geode.interpreter.types import (
     ListT,
     NeverT,
     NothingT,
+    PyGenericT,
     RtType,
     SetT,
     TupleT,
-    TypingT,
     UnionT,
     describe,
     describe_value,
+    involves_typing_class,
+    is_geode_type,
     mismatch,
 )
 from geode.parser import ast
+from geode.source import Span
+from geode.std.py import Unchecked
 
 if TYPE_CHECKING:
     from geode.interpreter.interpreter import Interpreter
@@ -134,6 +139,7 @@ class StructInfo:
         self.interpreter = interpreter
         self.base_info = base_info
         self.has_python_base = has_python_base
+        self.const = decl.const
         inherited = base_info.field_names if base_info is not None else ()
         self.field_names = inherited + tuple(field.name for field in decl.fields)
         own_required = {field.name for field in decl.fields if field.default is None}
@@ -173,8 +179,13 @@ def python_type(t: RtType) -> object:
     match t:
         case AnyT():
             return typing.Any
-        case TypingT(name=name):
-            return getattr(typing, name.rsplit(".", 1)[-1], typing.Any)
+        case AbsenceOnlyT(annotation=annotation):
+            return typing.Any if annotation is None else annotation
+        case PyGenericT(origin=origin, args=args):
+            try:
+                return origin[tuple(python_type(arg) for arg in args)]  # ty: ignore[not-subscriptable]
+            except TypeError:
+                return origin
         case NothingT():
             return None
         case NeverT(name=name):
@@ -222,9 +233,17 @@ def make_struct(
                 store(self, attr, value)
                 return
             raise GeodeRuntimeError(f"struct `{name}` has no field `{attr}`")
-        reason = mismatch(value, field_type)
-        if reason is not None:
-            raise field_error(name, attr, field_type, value, reason)
+        if info.const and self.__dict__.get("__geode_ready__", False):
+            raise GeodeRuntimeError(
+                f"can't assign field `{attr}`: `{name}` is a const struct",
+                hint=f"make a changed copy with `replace(value, {attr}=...)` from `geode.std` (D15.23, D15.28)",
+            )
+        value = check_binding(
+            value,
+            field_type,
+            f"field `{attr}` of `{name}`",
+            f"field `{attr}: {describe(field_type)}` of `{name}`",
+        )
         store(self, attr, value)
 
     def make_default(field: ast.Field) -> Callable[[], object]:
@@ -254,14 +273,26 @@ def make_struct(
         "__geode_struct__": info,
         "__geode_store__": store,
     }
-    if base is not None and base_info is None and base is not object:
-        # A Python base gets its `__init__` called without arguments (D15.18).
-        python_base = base
+    python_base = (
+        base if base is not None and base_info is None and base is not object else None
+    )
+    if python_base is not None or decl.const:
 
         def post_init(self: object) -> None:
-            python_base.__init__(self)
+            if python_base is not None:
+                # A Python base gets its `__init__` called without arguments (D15.18).
+                python_base.__init__(self)
+            if decl.const:
+                # From here on the fields can't be assigned (D15.23).
+                object.__setattr__(self, "__geode_ready__", True)
 
         namespace["__post_init__"] = post_init
+    if decl.const:
+
+        def struct_hash(self: object) -> int:
+            return hash((type(self), *(getattr(self, f) for f in info.field_names)))
+
+        namespace["__hash__"] = struct_hash
     methods: list[GeodeFunction] = []
     own_eq = any(method.name == "__eq__" for method in decl.methods)
     inherited_eq = base_info is not None and base_info.custom_eq
@@ -294,10 +325,74 @@ def make_struct(
     )
     for function in methods:
         function.owner_class = cls
-    # kw-only fields are left out of `__match_args__`; patterns use field order (D15.6).
-    cls.__match_args__ = info.field_names  # ty: ignore[missing-attribute]
     cls.__annotate__ = annotate
     return cls
+
+
+def check_binding(
+    value: object, t: RtType, subject: str, absent_subject: str
+) -> object:
+    """Check a value against a declared type and return it (D8.12, D8.18 to D8.21).
+
+    A value wrapped by `unchecked(...)` is unwrapped and only checked for absence;
+    for a Geode type that is an error. `subject` names the binding ("`x`", "field
+    `x` of `P`"), `absent_subject` the binding with its type ("`x: str`").
+    """
+    if isinstance(value, Unchecked):
+        if is_geode_type(t, lambda cls: struct_info(cls) is not None):
+            raise GeodeTypeError(
+                f"`unchecked` isn't needed for {subject}: `{describe(t)}` is a Geode type",
+                hint="Geode types can always be checked; `unchecked` is only for Python classes (D8.21)",
+            )
+        value = value.value
+        if value is not None or mismatch(None, t) is None:
+            return value
+    reason = mismatch(value, t)
+    if reason is None:
+        return value
+    type_text = describe(t)
+    if value is None:
+        return_hint = f"declare it as `{type_text} or Nothing` (D12.5)"
+        raise GeodeTypeError(
+            f"absence (`Nothing`) can't be stored in {absent_subject}", hint=return_hint
+        )
+    hint = None
+    if involves_typing_class(t):
+        hint = (
+            f"`{type_text}` comes from `typing` and describes no real class at runtime; declare the real class, "
+            "such as `io.TextIOBase`, or wrap the value in `unchecked(...)` from `geode.std.py` (D8.19, D8.20)"
+        )
+    detail = f" ({reason})" if reason else ""
+    raise GeodeTypeError(
+        f"{subject} is declared as `{type_text}`, but the value is {describe_value(value)}{detail}",
+        hint=hint,
+    )
+
+
+def classify(value: object, name: str, span: Span | None = None) -> RtType:
+    """The runtime check for a Python object used as a type (D8.18, D8.19)."""
+    if isinstance(value, typing.NewType):
+        return AbsenceOnlyT(name, value)
+    if isinstance(value, type):
+        if typing.is_typeddict(value):
+            return AbsenceOnlyT(name, value)
+        try:
+            isinstance(None, value)
+        except TypeError:
+            return AbsenceOnlyT(name, value)
+        return ClassT(value, name, from_typing=value.__module__ == "typing")
+    if value is typing.Any:
+        return AbsenceOnlyT(name, value)
+    raise GeodeRuntimeError(f"`{name}` is not a type", span)
+
+
+def is_geode_callable(func: object) -> bool:
+    """Whether calling `func` runs Geode code that checks its own parameters."""
+    while isinstance(func, functools.partial):
+        func = func.func
+    if isinstance(func, types.MethodType):
+        func = func.__func__
+    return isinstance(func, GeodeFunction) or struct_info(func) is not None
 
 
 def field_error(

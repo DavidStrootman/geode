@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections import abc
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 
@@ -24,10 +25,12 @@ class NeverT:
 
 
 @dataclass(frozen=True, slots=True)
-class TypingT:
-    """A class from `typing` (`TextIO`): only checked for absence at runtime (D8.17)."""
+class AbsenceOnlyT:
+    """A type Python can't check with `isinstance` (a plain `Protocol`, `TypedDict`,
+    `NewType`, `typing.Any`): only checked for absence (D8.18)."""
 
     name: str
+    annotation: object = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +39,17 @@ class ClassT:
 
     cls: type
     name: str
+    # A class from `typing` that describes no real class, such as `TextIO` (D8.19).
+    from_typing: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PyGenericT:
+    """A generic Python class such as `collections.abc.Sequence[int]`, taken apart (D8.18)."""
+
+    origin: type
+    name: str
+    args: tuple[RtType, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +94,9 @@ type RtType = (
     AnyT
     | NothingT
     | NeverT
-    | TypingT
+    | AbsenceOnlyT
     | ClassT
+    | PyGenericT
     | ListT
     | SetT
     | TupleT
@@ -99,13 +114,13 @@ def describe(t: RtType) -> str:
     match t:
         case AnyT():
             return "Any"
-        case TypingT(name=name):
+        case AbsenceOnlyT(name=name):
             return name
         case NothingT():
             return "Nothing"
         case NeverT(name=name):
             return name
-        case ClassT(name=name):
+        case ClassT(name=name) | PyGenericT(name=name):
             return name
         case ListT(element=element):
             return f"List[{describe(element)}]"
@@ -153,7 +168,7 @@ def matches(value: object, t: RtType) -> bool:
 def mismatch(value: object, t: RtType) -> str | None:
     """None if `value` has type `t`, otherwise why not."""
     match t:
-        case AnyT() | TypingT():
+        case AnyT() | AbsenceOnlyT():
             return None if value is not None else "it is absent"
         case NothingT():
             return None if value is None else ""
@@ -161,6 +176,28 @@ def mismatch(value: object, t: RtType) -> str | None:
             return ""
         case ClassT(cls=cls):
             return None if is_instance(value, cls) else ""
+        case PyGenericT(origin=origin, args=args):
+            if not isinstance(value, origin):
+                return ""
+            if (
+                issubclass(origin, abc.Mapping)
+                and len(args) == 2
+                and isinstance(value, abc.Mapping)
+            ):
+                for k, v in value.items():
+                    if (inner := mismatch(k, args[0])) is not None:
+                        return _nested(f"key {k!r}", k, args[0], inner)
+                    if (inner := mismatch(v, args[1])) is not None:
+                        return _nested(f"the value for {k!r}", v, args[1], inner)
+                return None
+            if (
+                issubclass(origin, abc.Collection)
+                and not issubclass(origin, str | bytes)
+                and len(args) == 1
+                and isinstance(value, abc.Collection)
+            ):
+                return _elements(value, args[0], "element")
+            return None
         case ListT(element=element):
             if not isinstance(value, list):
                 return ""
@@ -244,3 +281,27 @@ def collection_of(t: RtType | None) -> CollectionT | str | None:
             return found[0] if found else None
         case _:
             return None
+
+
+def involves_typing_class(t: RtType) -> bool:
+    """Whether a failed check against `t` is likely D8.19's `typing` trap."""
+    match t:
+        case ClassT(from_typing=True):
+            return True
+        case UnionT(options=options):
+            return any(involves_typing_class(option) for option in options)
+        case _:
+            return False
+
+
+def is_geode_type(t: RtType, is_struct: Callable[[type], bool]) -> bool:
+    """Whether a type is one of Geode's own, where `unchecked` is an error (D8.21)."""
+    match t:
+        case ClassT(cls=cls):
+            return cls in (int, float, str, bool) or is_struct(cls)
+        case AbsenceOnlyT() | PyGenericT():
+            return False
+        case UnionT(options=options):
+            return all(is_geode_type(option, is_struct) for option in options)
+        case _:
+            return True

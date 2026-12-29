@@ -14,7 +14,6 @@ from typing import Any, assert_never
 from geode import builtins
 from geode.analysis import Analysis, BindingKind
 from geode.analysis.resolver import What
-from geode.builtins import MISSING, Missing
 from geode.diagnostics import GeodeError, GeodeRuntimeError, GeodeTypeError
 from geode.interpreter import equality
 from geode.interpreter import types as rt
@@ -22,11 +21,16 @@ from geode.interpreter.runtime import (
     GeodeFunction,
     GeodePartial,
     GeodeTypeAlias,
+    check_binding,
+    classify,
+    is_geode_callable,
     make_struct,
     struct_info,
 )
 from geode.parser import ast
 from geode.source import Span
+from geode.std import AbsentError
+from geode.std.py import Unchecked
 
 _BINARY: dict[ast.BinaryOp, Callable[[Any, Any], Any]] = {
     ast.BinaryOp.ADD: operator.add,
@@ -228,8 +232,13 @@ class Interpreter:
                     case "Iterable":
                         return rt.IterableT(resolved[0])
                     case _:
-                        # Type arguments of Python classes aren't checked at runtime.
-                        return self._resolve_named(base, aliases_seen)
+                        # A generic Python class is taken apart (D8.18).
+                        origin = self._resolve_named(base, aliases_seen)
+                        if isinstance(origin, rt.ClassT):
+                            return rt.PyGenericT(
+                                origin.cls, t.span.text, tuple(resolved)
+                            )
+                        return origin
             case ast.FnType():
                 return rt.FnT(t.span.text)
             case ast.UnionType(options=options):
@@ -247,14 +256,10 @@ class Interpreter:
         name = t.parts[0]
         if len(t.parts) == 1:
             match name:
-                case "Any":
-                    return rt.AnyT()
                 case "Nothing":
                     return rt.NothingT()
                 case "Never" | "NoReturn":
                     return rt.NeverT(name)
-                case "Missing":
-                    return rt.ClassT(Missing, "Missing")
                 case _ if name in _PRIMITIVES:
                     return rt.ClassT(_PRIMITIVES[name], name)
                 case _:
@@ -276,31 +281,18 @@ class Interpreter:
                     f"type alias `{value.decl.name}` refers to itself", t.span
                 )
             return self._resolve_type(value.decl.type, aliases_seen | {value.decl.name})
-        if isinstance(value, type):
-            if value.__module__ == "typing":
-                # Static-only classes such as `typing.TextIO` (D8.17).
-                return rt.TypingT(t.name)
-            return rt.ClassT(value, t.name)
-        raise GeodeRuntimeError(f"`{t.name}` is not a type", t.span)
+        return classify(value, t.name, t.span)
 
-    def check(self, value: object, t: rt.RtType, subject: str, span: Span) -> None:
-        """Check a binding against its declared type (D8.12); `subject` is like "`x`"."""
-        reason = rt.mismatch(value, t)
-        if reason is None:
-            return
-        type_text = rt.describe(t)
-        if value is None:
-            name = subject.strip("`")
-            raise GeodeTypeError(
-                f"absence (`Nothing`) can't be stored in `{name}: {type_text}`",
-                span,
-                f"declare it as `{type_text} or Nothing` (D12.5)",
-            )
-        detail = f" ({reason})" if reason else ""
-        raise GeodeTypeError(
-            f"{subject} is declared as `{type_text}`, but the value is {rt.describe_value(value)}{detail}",
-            span,
-        )
+    def check(self, value: object, t: rt.RtType, subject: str, span: Span) -> object:
+        """Check a binding against its declared type (D8.12); returns the value, unwrapped
+        from `unchecked(...)` (D8.20). `subject` is like "`x`"."""
+        name = subject.strip("`")
+        try:
+            return check_binding(value, t, subject, f"`{name}: {rt.describe(t)}`")
+        except GeodeRuntimeError as exc:
+            if exc.span is None:
+                exc.span = span
+            raise
 
     # -- functions ---------------------------------------------------------
 
@@ -312,7 +304,7 @@ class Interpreter:
         values = self.bind_arguments(fn, args, kwargs)
         for param, param_type in zip(params, fn.param_types, strict=True):
             if param_type is not None:
-                self.check(
+                values[param.name] = self.check(
                     values[param.name],
                     param_type,
                     f"parameter `{param.name}`",
@@ -337,6 +329,10 @@ class Interpreter:
                 decl.name_span,
             )
         ret = fn.return_type
+        if isinstance(result, Unchecked):
+            result = self.check(
+                result, ret, f"the return value of `{fn.__qualname__}`", decl.ret.span
+            )
         reason = rt.mismatch(result, ret)
         if reason is not None:
             type_text = rt.describe(ret)
@@ -353,7 +349,7 @@ class Interpreter:
             )
         return result
 
-    def eval_default(self, expr: ast.Expr, t: rt.RtType) -> object:
+    def eval_default(self, expr: ast.Expr, t: rt.RtType | None) -> object:
         """A struct field default, evaluated for each new struct (D15.12)."""
         return self.eval(expr, Frame(self.globals, "<default>"), t)
 
@@ -397,7 +393,8 @@ class Interpreter:
             if param.default is None:
                 missing.append(param.name)
             else:
-                values[param.name] = default_value(param.default)
+                expected = None if param.type is None else self.resolve_type(param.type)
+                values[param.name] = self.eval_default(param.default, expected)
         if missing:
             listed = ", ".join(f"`{m}`" for m in missing)
             raise GeodeRuntimeError(
@@ -472,7 +469,7 @@ class Interpreter:
             case ast.Let(name=name, type=type_, value=value):
                 declared = self.resolve_type(type_)
                 result = None if value is None else self.eval(value, frame, declared)
-                self.check(
+                result = self.check(
                     result,
                     declared,
                     f"`{name}`",
@@ -508,8 +505,20 @@ class Interpreter:
                     frame.function.return_type if frame.function is not None else None
                 )
                 raise _Return(self.eval(value, frame, expected))
-            case ast.Raise(value=value):
+            case ast.Raise(value=value, cause=cause_expr):
                 exc = self.eval(value, frame)
+                if cause_expr is not None:
+                    cause = self.eval(cause_expr, frame)
+                    if not isinstance(cause, BaseException):
+                        raise GeodeTypeError(
+                            f"the cause after `from` must be an error, not {rt.describe_value(cause)}",
+                            cause_expr.span,
+                            "(D16.21)",
+                        )
+                    if isinstance(exc, BaseException) or (
+                        isinstance(exc, type) and issubclass(exc, BaseException)
+                    ):
+                        raise exc from cause
                 if isinstance(exc, BaseException) or (
                     isinstance(exc, type) and issubclass(exc, BaseException)
                 ):
@@ -521,6 +530,8 @@ class Interpreter:
                 )
             case ast.Match():
                 self.exec_match(stmt, frame)
+            case ast.Unset(target=target):
+                self.exec_unset(target, frame)
             case ast.BlockStmt(block=block):
                 self.exec_block(block.stmts, frame)
             case ast.Use(items=items):
@@ -537,6 +548,30 @@ class Interpreter:
                 pass  # hoisted in `run`
             case _:
                 assert_never(stmt)
+
+    def exec_unset(self, target: ast.Expr, frame: Frame) -> None:
+        """Make a variable, a field or a mapping value absent (D12.21, D12.22)."""
+        match target:
+            case ast.Name(name=name):
+                binding = self.names[target]
+                if binding.type is not None:
+                    declared = self.resolve_type(binding.type)
+                    if rt.mismatch(None, declared) is not None:
+                        raise GeodeTypeError(
+                            f"can't `unset` `{name}`: its type `{rt.describe(declared)}` doesn't include `Nothing`",
+                            target.span,
+                            "(D12.22)",
+                        )
+                self.store(target, None, frame)
+            case ast.Attribute(obj=obj_expr, name=name):
+                self.set_attr(self.eval(obj_expr, frame), name, None, target.span)
+            case ast.Index(obj=obj_expr, items=items):
+                obj = self.eval(obj_expr, frame)
+                obj[self.index_key(items, frame)] = None
+            case _:  # pragma: no cover - rejected by the parser
+                raise GeodeRuntimeError(
+                    "`unset` needs a variable, a field or a mapping entry", target.span
+                )
 
     def exec_if(self, stmt: ast.If, frame: Frame) -> None:
         branch: ast.If | ast.Block | None = stmt
@@ -570,7 +605,7 @@ class Interpreter:
             ) from None
         name = stmt.var
         for item in iterator:
-            self.check(item, var_type, f"loop variable `{name}`", stmt.var_span)
+            item = self.check(item, var_type, f"loop variable `{name}`", stmt.var_span)
             frame.vars[name] = item
             try:
                 self.exec_block(stmt.body.stmts, frame)
@@ -603,33 +638,37 @@ class Interpreter:
                 return {name: value}
             case ast.NothingPattern():
                 return {} if value is None else None
-            case ast.LiteralPattern(value=literal):
-                if isinstance(literal, bool):
-                    return {} if value is literal else None
-                if isinstance(literal, str):
-                    return {} if isinstance(value, str) and value == literal else None
-                if (
-                    isinstance(value, int | float)
-                    and not isinstance(value, bool)
-                    and value == literal
-                ):
-                    return {}
-                return None
-            case ast.ClassPattern(
-                cls=cls_node, positional=positional, keywords=keywords
-            ):
-                return self.match_class(cls_node, positional, keywords, value, frame)
+            case ast.LiteralPattern(value=literal, span=span):
+                return self.match_value(value, literal, span)
+            case ast.ValuePattern(value=expr, span=span):
+                return self.match_value(value, self.eval(expr, frame), span)
+            case ast.ClassPattern(cls=cls_node, fields=fields):
+                return self.match_class(cls_node, fields, value, frame)
             case _:
                 assert_never(pattern)
+
+    def match_value(
+        self, value: object, expected: object, span: Span
+    ) -> dict[str, object] | None:
+        """A value pattern compares with strict `==` (D14.5); absence matches only `Nothing` (D14.16)."""
+        if value is None:
+            return {} if expected is None else None
+        result = equality.equal(value, expected, span)
+        if not isinstance(result, bool):
+            raise GeodeTypeError(
+                f"comparing with this pattern gave {rt.describe_value(result)}, not a `bool`",
+                span,
+            )
+        return {} if result else None
 
     def match_class(
         self,
         cls_node: ast.NamedType,
-        positional: tuple[ast.Pattern, ...],
-        keywords: tuple[ast.KeywordPattern, ...],
+        fields: tuple[ast.FieldPattern, ...],
         value: object,
         frame: Frame,
     ) -> dict[str, object] | None:
+        """Fields match by name only (D14.7)."""
         cls = self.lookup_dotted(cls_node)
         if not isinstance(cls, type):
             raise GeodeRuntimeError(
@@ -638,34 +677,15 @@ class Interpreter:
         if not rt.is_instance(value, cls):
             return None
         bindings: dict[str, object] = {}
-        if positional:
-            if cls in _PRIMITIVES.values() or cls in (list, set, tuple, dict):
-                # A builtin type binds the whole value, as in Python (D14.6).
-                if len(positional) > 1:
-                    raise GeodeRuntimeError(
-                        f"`{cls_node.name}()` accepts one sub-pattern", cls_node.span
-                    )
-                values = [value]
-            else:
-                match_args = getattr(cls, "__match_args__", ())
-                if len(positional) > len(match_args):
-                    raise GeodeRuntimeError(
-                        f"`{cls_node.name}` has {len(match_args)} positional field(s), but the pattern has {len(positional)}",
-                        cls_node.span,
-                    )
-                values = [
-                    getattr(value, name) for name in match_args[: len(positional)]
-                ]
-            for sub, item in zip(positional, values, strict=True):
-                result = self.match_pattern(sub, item, frame)
-                if result is None:
-                    return None
-                bindings.update(result)
-        for keyword in keywords:
-            if not hasattr(value, keyword.name):
-                return None
+        for field_pattern in fields:
+            if not hasattr(value, field_pattern.name):
+                raise GeodeRuntimeError(
+                    f"`{cls_node.name}` has no field `{field_pattern.name}`",
+                    field_pattern.span,
+                    "(D14.7)",
+                )
             result = self.match_pattern(
-                keyword.pattern, getattr(value, keyword.name), frame
+                field_pattern.pattern, getattr(value, field_pattern.name), frame
             )
             if result is None:
                 return None
@@ -751,7 +771,7 @@ class Interpreter:
                         "a context manager has `__enter__` and `__exit__` (D16.15)",
                     ) from exc
                 name = item.name if item.name is not None else "_"
-                self.check(value, declared, f"`{name}`", item.value.span)
+                value = self.check(value, declared, f"`{name}`", item.value.span)
                 if item.name is not None:
                     frame.vars[item.name] = value
                     bound.append(item.name)
@@ -779,7 +799,7 @@ class Interpreter:
                 )
                 value = self.eval(value_expr, frame, declared)
                 if declared is not None:
-                    self.check(value, declared, f"`{name}`", value_expr.span)
+                    value = self.check(value, declared, f"`{name}`", value_expr.span)
                 self.store(target, value, frame)
             case ast.Attribute(obj=obj_expr, name=name):
                 obj = self.eval(obj_expr, frame)
@@ -851,14 +871,7 @@ class Interpreter:
             case ast.Name(name=name):
                 binding = self.names[expr]
                 if binding.kind is BindingKind.LOCAL:
-                    value = frame.vars[name]
-                    if value is MISSING:
-                        raise GeodeRuntimeError(
-                            f"`{name}` is still `MISSING`: replace it in a guard before using it",
-                            expr.span,
-                            f"for example `if {name} is Missing {{ {name} = [] }}` (D5.19)",
-                        )
-                    return value
+                    return frame.vars[name]
                 if binding.kind is BindingKind.MODULE:
                     try:
                         return self.globals[name]
@@ -909,17 +922,22 @@ class Interpreter:
                         return operator.invert(self.eval(operand, frame))
                     case _:
                         assert_never(op)
+            case ast.AbsenceOp(op=op, left=left, right=right):
+                first = self.eval(left, frame, expected)
+                if first is not None:
+                    return first
+                if op is ast.AbsenceOpKind.DEFAULT:
+                    return self.eval(right, frame, expected)
+                message = self.eval(right, frame)
+                if not isinstance(message, str):
+                    raise GeodeTypeError(
+                        f"the message after `!!` must be a `str`, not {rt.describe_value(message)}",
+                        right.span,
+                        "(D12.17)",
+                    )
+                raise AbsentError(message)
             case ast.TypeTest(value=value, type=type_, negated=negated):
-                if (
-                    isinstance(value, ast.Name)
-                    and self.names[value].kind is BindingKind.LOCAL
-                ):
-                    subject = frame.vars[
-                        value.name
-                    ]  # `p is Missing` may read a MISSING parameter (D5.14)
-                else:
-                    subject = self.eval(value, frame)
-                result = rt.matches(subject, self.resolve_type(type_))
+                result = rt.matches(self.eval(value, frame), self.resolve_type(type_))
                 return not result if negated else result
             case ast.ListLit():
                 return self.eval_list(expr, frame, expected)
@@ -1038,12 +1056,40 @@ class Interpreter:
             raise GeodeTypeError(
                 f"{rt.describe_value(func)} can't be called", expr.func.span
             )
+        if not is_geode_callable(func):
+            # A Python function gets the value itself; `unchecked` only matters to Geode bindings.
+            positional = [
+                v.value if isinstance(v, Unchecked) else v for v in positional
+            ]
+            keywords = {
+                k: v.value if isinstance(v, Unchecked) else v
+                for k, v in keywords.items()
+            }
         try:
-            return func(*positional, **keywords)
+            result = func(*positional, **keywords)
         except GeodeRuntimeError as exc:
             if exc.span is None:
                 exc.span = expr.span
             raise
+        if self.declared_no_return(expr.func):
+            raise GeodeRuntimeError(
+                f"`{expr.func.span.text}` is declared to return `NoReturn`, but the call returned",
+                expr.span,
+                "a `NoReturn` function must raise or loop forever (D5.24, D12.13)",
+            )
+        return result
+
+    def declared_no_return(self, func: ast.Expr) -> bool:
+        """Whether a callee's written function type returns `NoReturn` (D5.22, D5.24)."""
+        if not isinstance(func, ast.Name):
+            return False
+        binding = self.names.get(func)
+        declared = binding.type if binding is not None else None
+        return (
+            isinstance(declared, ast.FnType)
+            and isinstance(declared.ret, ast.NamedType)
+            and declared.ret.parts == ("NoReturn",)
+        )
 
     def eval_partial(self, expr: ast.Partial, frame: Frame) -> object:
         func = self.eval(expr.func, frame)
@@ -1131,28 +1177,3 @@ class Interpreter:
             )
             for entry in expr.entries
         }
-
-
-def default_value(expr: ast.Expr) -> object:
-    """A parameter default: an immutable literal (D5.13, D5.30)."""
-    match expr:
-        case (
-            ast.IntLit(value=value)
-            | ast.FloatLit(value=value)
-            | ast.StrLit(value=value)
-            | ast.BoolLit(value=value)
-        ):
-            return value
-        case ast.UnaryOp(
-            op=ast.UnaryOpKind.NEG,
-            operand=ast.IntLit(value=value) | ast.FloatLit(value=value),
-        ):
-            return -value
-        case ast.Name(name="MISSING"):
-            return MISSING
-        case ast.ListLit(elements=elements):
-            return tuple(default_value(element) for element in elements)
-        case _:  # pragma: no cover - rejected by the checker
-            raise GeodeRuntimeError(
-                "a default value must be an immutable literal", expr.span
-            )
