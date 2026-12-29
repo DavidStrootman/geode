@@ -445,6 +445,10 @@ match shape_at(point) as shape: Shape {            // the subject gets a name
 - Every `match` must be exhaustive, and this is checked before the program runs, from the subject's type. A `match` that isn't exhaustive is an error that names what's missing, such as "`Rect` isn't covered" (D14.10).
 - The subject's type is known before running when it's a variable, parameter or loop variable (its written type), a field of a Geode struct (the field's type), a call to a Geode function (its return type), or named with `as name: T` (D14.9). A match covers: a union of structs or classes when every member is covered; `bool` with `True` and `False`; `T or Nothing` with `Nothing` and `T`; a single struct or class with one covering pattern. `int`, `str`, `float`, collections and other open types need a `_` or `let` arm (D14.11).
 - A class pattern covers its type only when none of its parts can fail: `Circle()` and `Circle(let r)` cover `Circle`, `Circle(r=0.0)` doesn't. Nested patterns follow the same simple rule; a full analysis like Rust's may come later. The simple rule may ask for a `_` arm that isn't strictly needed, but never misses a gap (D14.12).
+- Inside a union, a builtin type is one member like any class, covered by its type-only pattern: `int()` and `str()` together cover `int or str`. As the whole subject type, `int` stays open and needs a `_` or `let` arm (D14.16).
+- A pattern for a base class also covers its subclasses in the subject's type, when the hierarchy is known before running: structs through `extends`, and Python's builtin exceptions. `User()` covers `User or Admin` when `Admin` extends `User`. A class brought in with `use` only covers itself (D14.17).
+- With `match ... as name: T`, the name is bound in every arm, including a `Nothing` arm, where it's absent (D14.18).
+- A subject whose type has an open member, such as `str or Nothing`, still needs a `_` or `let` arm even when it has a `Nothing` arm and value arms. The error explains that `str` has no fixed set of values and suggests `_` or `let` (D14.19).
 - When the subject's type isn't known before running, such as a Python attribute or call (`event.type`), and the `match` has no `_` or `let` arm, the subject must be named with a type: `match event.type as kind: int { ... }`. With a catch-all arm, `as` isn't required (D14.13).
 - A value that no arm matches at runtime is an error, not silently ignored as in Python. It can only happen when a declared type wasn't fully checked at runtime (D8.18), so it's a safety net (D14.14).
 
@@ -929,6 +933,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Patterns: `let` captures, value patterns, `_` and class patterns by name; a bare type name and an unknown field are errors (D14.4 to D14.8)
 - [ ] `match <expr> as <name>: <type>` binds the subject for the whole `match`, with its type checked (D14.9)
 - [ ] A `match` that isn't exhaustive is an error, using the subject's known type and the simple coverage rule; an unknown subject without a catch-all needs `as name: T` (D14.10 to D14.13)
+- [ ] Coverage of builtin types in unions and of subclasses by base-class patterns; the error for open members explains why (D14.16, D14.17, D14.19)
 - [ ] A value no arm matches raises an error (D14.14)
 - [ ] An absent subject skips value patterns instead of comparing them (D14.15)
 - [ ] A loop variable without a type is an error (D8.5)
