@@ -55,7 +55,7 @@ let matrix: List[List[int]] = [
 
 
 // ==========================================================================
-// 2. Functions and `if`               (D5.3, D5.10 to D5.18)
+// 2. Functions and `if`               (D5.3, D5.10 to D5.12, D5.17, D5.18, D5.20)
 // ==========================================================================
 
 // Default parameter values work as in Python (D5.10)
@@ -78,9 +78,8 @@ fn clamp(value: float, /, low: float, high: float, *, strict: bool = False) -> f
     return value
 }
 
-// A mutable default uses the `MISSING` sentinel and a guard at the start (D5.13, D5.14)
-fn add(item: int, items: List[int] or Missing = MISSING) -> List[int] {
-    if items is Missing { items = [] }
+// Defaults are evaluated on every call, so `[]` is a new list each time (D5.20)
+fn add(item: int, items: List[int] = []) -> List[int] {
     items.append(item)
     return items
 }
@@ -297,12 +296,13 @@ type Shape = Circle or Rect
 // ==========================================================================
 
 // Rust-style arms; each arm is a block, because `match` is a statement (D5.2).
-// Pattern bindings (`r`, `w`, `h`) get their types from the pattern (D8.6).
+// Captures are written `let field` and match fields by name (D14.4, D14.7);
+// they get their types from the pattern (D8.6).
 // Every arm returns, so every path returns and no final `return` is needed (D5.7).
 fn area(shape: Shape) -> float {
     match shape {
-        Circle(r) => { return 3.14 * r * r }
-        Rect(w, h) => { return w * h }
+        Circle(let r) => { return 3.14 * r * r }
+        Rect(let w, let h) => { return w * h }
     }
 }
 
@@ -310,9 +310,9 @@ fn area(shape: Shape) -> float {
 // (D12.10). If a new variant is added to `Shape`, the type checker reports it.
 fn perimeter(shape: Shape) -> float {
     match shape {
-        Circle(r) => { return 2 * 3.14 * r }
-        Rect(w, h) => { return 2 * (w + h) }
-        other => { assert_never(other) }     // assert_never(value: Never) -> NoReturn
+        Circle(let r) => { return 2 * 3.14 * r }
+        Rect(let w, let h) => { return 2 * (w + h) }
+        let other => { assert_never(other) }     // assert_never(value: Never) -> NoReturn
     }
 }
 
@@ -365,7 +365,7 @@ fn describe_error(raw: str) -> int {
         return parse_age(raw)
     } catch err: InputError {
         match err {
-            ParseError(text) => { print("bad age: " + text) }
+            ParseError(let text) => { print("bad age: " + text) }
             ValueError() => { print("bad value") }
             TypeError() => { print("wrong type") }
         }
@@ -494,9 +494,8 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // let p: Point = Point(3.0, 4.0)   positional construction (D15.3)
 // let f: fn(x: int) -> int = fn(x: int) -> int { return x }   no anonymous functions (D5.4)
 // let f: fn(int) -> int = double        function types name every parameter (D5.12)
-// fn add(xs: List[int] = []) -> ...     mutable default; use `MISSING` and a guard (D5.13, D5.14)
+// fn f(a: int, b: int = a) -> ...      a default can't refer to another parameter (D5.21)
 // let s: str = "\d+"                    unknown escape `\d` (D17.4)
-// fn f(xs: List[int] or Missing = MISSING) -> int { return len(xs) }   `xs` used before it's replaced (D5.15)
 // fn f() -> int { raise ValueError("x") }   `ValueError` isn't listed after `raises` (D16.3)
 // fn f() -> int or raises ParseError or int   only error types after `raises` (D16.4)
 // let x: int or raises ValueError       `raises` only in return types (D16.4)
@@ -515,7 +514,10 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // }
 // let x: str or Nothing = Nothing      `Nothing` is not a value (D12.1)
 // fn stop() -> Never { ... }           use `-> NoReturn` (D12.12)
-// Circle(r: float) => { ... }          pattern bindings have no type (D8.6)
+// Circle(let r: float) => { ... }      pattern bindings have no type (D8.6)
+// Circle(r) => { ... }                 `r` is a value pattern here; write `let r` to bind (D14.4)
+// Circle => { ... }                    a bare type name; write `Circle()` (D14.8)
+// Circle(let radius) => { ... }        `Circle` has no field `radius`; use `let r as radius` (D14.7)
 // on_x_axis(x=2.0, y=5.0)              `y` is already bound by the partial (D9.8)
 // /* outer /* inner */ ... end of file  unclosed `/*`, reported at the outer `/*` (D4.13)
 
