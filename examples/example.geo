@@ -373,6 +373,15 @@ fn describe_error(raw: str) -> int {
     }
 }
 
+// Wrapping an error keeps the original as its direct cause (D16.21)
+fn read_port(text: str) -> int or raises ParseError {
+    try {
+        return int(text)
+    } catch err: ValueError {
+        raise ParseError(text=text) from err
+    }
+}
+
 // Re-raising must be listed too (D16.11)
 fn logged_parse(raw: str) -> int or raises ParseError {
     try {
@@ -384,6 +393,8 @@ fn logged_parse(raw: str) -> int or raises ParseError {
 }
 
 // Cleanup uses `with`; there's no `finally` (D16.15, D16.17)
+use typing.TextIO
+
 fn first_line(path: str) -> str {
     with f: TextIO = open(path) {           // the file closes when the block ends
         return f.readline()
@@ -475,6 +486,7 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // let q: int = a // b         `//` starts a comment; use `floor_div(a, b)` (D10.10)
 // let s: str = 'text'         single quotes; use "text" (D17.2)
 // import pandas               use `use`: it binds the last part of the path (D18.8)
+// from pandas import DataFrame   use `use pandas.DataFrame` (D16.22)
 // del cached                  use `unset cached`, or `.pop()` to remove a key (D12.23)
 // if count == "1" { }          comparing incompatible types (D10.15)
 // if True == 1 { }            `bool` doesn't compare with `int` (D10.15)
@@ -515,6 +527,7 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // let x: str or Nothing = Nothing      `Nothing` is not a value (D12.1)
 // fn stop() -> Never { ... }           use `-> NoReturn` (D12.12)
 // Circle(let r: float) => { ... }      pattern bindings have no type (D8.6)
+// let n: int = unchecked(count)        `unchecked` is only for Python types (D8.21)
 // Circle(r) => { ... }                 `r` is a value pattern here; write `let r` to bind (D14.4)
 // Circle => { ... }                    a bare type name; write `Circle()` (D14.8)
 // Circle(let radius) => { ... }        `Circle` has no field `radius`; use `let r as radius` (D14.7)

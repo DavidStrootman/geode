@@ -143,7 +143,7 @@ Collected from the rules in this document:
 | Declarations | `let`, `const`, `fn`, `struct`, `extends`, `type`, `use`, `as` |
 | Control flow | `if`, `else`, `for`, `in`, `loop`, `break`, `continue`, `match`, `return` |
 | Absence | `unset` (D12.23) |
-| Errors and cleanup | `raise`, `raises`, `try`, `catch`, `with` (D16.13) |
+| Errors and cleanup | `raise`, `raises`, `try`, `catch`, `with` (D16.13), `from` (D16.22) |
 | Operators | `and`, `or`, `not` (D4.8), `is` (D10.13) |
 | Constants | `True`, `False` (D17.1) |
 | Types with a special role | `Nothing`, `Never`, `NoReturn` |
@@ -166,6 +166,10 @@ for s: int in scores { ... }
 - Pattern bindings never have a written type; the pattern already names it (`Circle(r)` gets `r`'s type from `Circle`). Writing one is an error (D8.6).
 - The one parameter without a written type is a method's `self` (D15.4).
 - Type checking (whether the types are actually correct) comes later, as part of the compiler work (D8.3). Until then, the interpreter reads the annotations at runtime to build the right collection (D8.2) and checks each loop element against the loop variable's type, which matters most when looping over Python objects (D8.7).
+- A runtime type check (D8.7, D12.5, D15.11) works from the declared type itself, decided once per declaration, not per value. Ordinary classes and `Protocol`s marked `@runtime_checkable` are checked with `isinstance`. Generics and unions are taken apart with `typing.get_origin` and `get_args`, and each part is checked by the same rule (`List[int]` checks `list`, then each element). Types that Python refuses to check with `isinstance`, such as a plain `Protocol`, `TypedDict`, `NewType`, `Literal` and `Any`, are only checked for absence (D8.18).
+- Some `typing` classes accept `isinstance` but describe no real class, so the check fails for correct values: `open()` returns an `_io.TextIOWrapper`, which isn't a `typing.TextIO` at runtime. A failed check against a type from `typing` says so, and suggests the real class (`io.TextIOBase`) or `unchecked` (D8.19).
+- `geode.std.py.unchecked(value)` skips the runtime type check for one value: `Log(out=unchecked(open(path, "w")))`. It still checks for absence (D12.5). The type checker will treat it as a cast, like Python's `typing.cast` (D8.20).
+- `unchecked` belongs to Python interop, so it lives in `geode.std.py` and only makes sense with Python types. Using it where the declared type is a Geode type, such as a struct, `int`, `str`, `List[int]` or a union of these, is an error: those can always be checked, so code that only uses Geode never needs it (D8.21).
 
 ### 3.2 Collections
 
@@ -654,13 +658,17 @@ fn safe_age(raw: str) -> int {
 - The type in a `catch` may be a union (`catch err: ValueError or TypeError`) or a union alias (`type InputError = ...`, D15.7). Every type in it must be an error type (D16.8).
 - `err` is a binding with a type, not a pattern, and exists only inside its `catch` block (D13.7). To take an error apart, write an explicit `match` on it inside the block; that `match` is checked against every type in the clause (D16.9).
 - `catch _: ValueError` catches without binding a name, for a block that doesn't use the error (D16.10).
+- `raise X from err` raises `X` with `err` as its direct cause, as in Python: `catch err: ValueError { raise ConfigError(path=path) from err }`. The cause must have an error type and can be any error value, not only a `catch` binding. Python's traceback then shows the original as "the direct cause", not as an error "during handling". The outer error is what the function raises, so D16.3 is unchanged. There's no form that hides the original, such as Python's `from None` (D16.21).
 - Inside a `catch` block, `raise err` raises the caught error again. Like every `raise`, it must be listed in the function's `raises` part (D16.3) (D16.11).
 - A `catch` clause that can never run, because an earlier clause catches the same type or a base class of it, gives a warning (D16.12).
 - `raise`, `raises`, `try`, `catch` and `with` are keywords, and `finally` is reserved (D16.17) (D16.13).
+- `from` is a keyword, used only in `raise ... from`. Python's `from x import y` is an error that explains Geode uses `use` instead: `use x.y` (D16.22).
 
 ### 11.3 Cleanup with `with`
 
 ```rust
+use typing.TextIO
+
 with f: TextIO = open(path) {
     return f.readline()
 }
@@ -728,7 +736,7 @@ use geode.std.ops.(
 - Stdlib functions are named after what they do (`bit_or`, `bit_and`, `union`), not after the character (D10.4).
 - There are variadic helpers for combining several conditions: `any_of(a, b, c)` and `all_of(a, b, c)`, built from `functools.reduce` and `operator.or_`/`operator.and_` (D10.5).
 - Common short functions that would otherwise be lambdas live in a helper module of `geode.std`, like Python's `operator` and `functools`: operator functions (`mul`, `add`, ...), attribute and item getters, and similar. Module names are chosen when the stdlib is built (D10.9).
-- Also in the stdlib: `geode.std.ops.bit_or` (D10.8), `geode.std.ops.floor_div` (D10.10), `geode.std.same` (D10.14), `replace` (D15.28), `geode.std.py.none` for passing `None` to Python (D12.20), and `AbsentError` (D12.18).
+- Also in the stdlib: `geode.std.ops.bit_or` (D10.8), `geode.std.ops.floor_div` (D10.10), `geode.std.same` (D10.14), `replace` (D15.28), `geode.std.py.none` for passing `None` to Python (D12.20), `geode.std.py.unchecked` (D8.20), and `AbsentError` (D12.18).
 - The stdlib source lives in `src/geode/std/`, so the folder matches the import name. It can be written in Python first and ported to Geode later (D10.6).
 
 ---
@@ -773,7 +781,7 @@ How Geode constructs become Python in phase 2:
 | A local that shadows a module-level name or builtin (allowed by D13.6) | Renamed, for example `count` to `count_1`. Python treats a name assigned anywhere in a function as local to the whole function, so without renaming, earlier reads of the module-level name or builtin would fail with `UnboundLocalError`. | D13.9 |
 | `match` | Python's `match` statement | D14.3 |
 | Class patterns, value patterns | Python keyword patterns (`case Point(x=0.0, y=y):`), so no `__match_args__` is needed. A dotted name is a Python value pattern; a bare name or a literal Geode can't express directly becomes a capture with a guard (`case _v if _v == QUIT:`) | D14.7, D14.5 |
-| `raise`, `try`/`catch` | Python's `raise` and `try`/`except`; a union or alias in a `catch` becomes a tuple of classes: `except (ParseError, ValueError) as err:` | D16.14 |
+| `raise`, `raise X from err`, `try`/`catch` | Python's `raise`, `raise X from err` and `try`/`except`; a union or alias in a `catch` becomes a tuple of classes: `except (ParseError, ValueError) as err:` | D16.14 |
 | `with` | Python's `with` statement | D16.19 |
 | `use a.b.c`, a group, `use pandas as pd` | `from a.b import c`, one `from a.b import x, y as z`, `import pandas as pd` | D18.10 |
 | Structs | Open: see O23 | |
@@ -788,7 +796,7 @@ How Geode constructs become Python in phase 2:
   - unreachable code after `return` (D4.11)
   - a `catch` clause that can never run (D16.12)
   - a context manager that isn't used in `with`, returned, stored or passed on (D16.18)
-- Errors come with hints where a common mistake is likely, for example `=` instead of `==` (D6.4), chained comparisons (D10.11), single quotes (D17.2), `finally` (D16.17) and `import` (D18.8).
+- Errors come with hints where a common mistake is likely, for example `=` instead of `==` (D6.4), chained comparisons (D10.11), single quotes (D17.2), `finally` (D16.17), `import` (D18.8) and `from ... import` (D16.22).
 
 ---
 
@@ -821,9 +829,6 @@ These decisions were made earlier and later replaced. They're kept so that their
 | O36 | Relative imports (Python's `from . import x`). Geode's `super` already means the base class (D15.13), so Rust's `super::` doesn't fit. | Left for later. |
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | |
 | O41 | Structs as context managers: D15.22 forbids `__enter__` and `__exit__`, so a struct can't own a resource's setup and cleanup. Allow them next? | Found by the game on the `interpreter` branch. The workaround, `ExitStack` with `callback`, works but is clumsy. |
-| O43 | A shorter way to pass `None` to Python: D12.20 needs `use geode.std.py.none` in every module that calls an API such as `pygame.font.Font(None, 28)`. Make `none` available without `use`? | Found by the game on the `interpreter` branch. Many Python APIs take `None`. |
-| O44 | `typing` classes at runtime: the spec's `with f: TextIO = open(path)` doesn't work, because `TextIO` isn't a builtin and `open()` doesn't return a `typing.TextIO` instance. Decide how `typing` classes are checked at runtime, or provide Geode names for IO types. | Found by the game on the `interpreter` branch. The interpreter assumed `typing` classes only check for absence (D8.17 there). |
-| O45 | Error chaining: there's no `raise X from err`, so wrapping an error relies on Python's implicit context. Add it? | Found by the game on the `interpreter` branch. |
 | O46 | Imported `NoReturn` functions such as `sys.exit` don't end a path for D5.7, so a `return` is still required after them. Use a list of known functions until the type checker exists? | Found by the game on the `interpreter` branch. |
 | O47 | Tuple unpacking: `for i, x in enumerate(xs)` can't be written and needs indexing. Add typed unpacking, such as `for (i: int, x: str) in enumerate(xs)`, and in `let`? | Found by the game on the `interpreter` branch. |
 | O48 | Integer-heavy Python APIs are noisy: `/` always gives a `float`, so code for APIs such as pygame needs many `int(...)` calls. Make `floor_div` a builtin, or something else? | Found by the game on the `interpreter` branch. Workable as it is. |
@@ -831,6 +836,7 @@ These decisions were made earlier and later replaced. They're kept so that their
 | O50 | Typed captures: Python's `int(n)` pattern, which tests the type and binds the whole value, doesn't fit name-based class patterns (D14.7). Add `let n: int =>`, which mirrors `catch err: ValueError` (D16.7)? D8.6 says bindings have no written type. | |
 | O51 | What happens when no arm of a `match` matches: a runtime error (Python silently does nothing), and when a `match` counts as exhaustive before the type checker exists. | The interpreter assumed a runtime error (D14.9 there). |
 | O52 | String formatting: f-strings (`f"radius {r}"`) or another form of interpolation, format specs (`{x:.2f}`), escaping braces, and how they combine with the reduced escape set (D17.3, D17.4). | The spec has no string formatting yet; examples would otherwise need `+` and `str(...)`. |
+| O53 | A warning before the program runs for known `typing` classes that always need `unchecked` (D8.19), such as `typing.TextIO`, `typing.BinaryIO` and `typing.IO`, used as a struct field or loop variable type. | Suggested while deciding O44. |
 
 ---
 
@@ -860,6 +866,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] A file that ends inside a block comment is an error pointing at the unclosed `/*` (D4.13)
 - [ ] `raise`, `raises`, `try`, `catch` and `with` are keywords, and `finally` is reserved (D16.13)
 - [ ] `use` is a keyword, and `import` is reserved with a hint (D18.1, D18.8)
+- [ ] `raise X from err` with an error-typed cause; `from x import y` is an error with a hint (D16.21, D16.22)
 - [ ] `unset` is a keyword, and `del` is reserved with a hint (D12.23)
 - [ ] Bitwise operators `&`, `^`, `~`, `<<` and `>>` are lexed (D10.8)
 - [ ] Errors report the file, line and column
@@ -952,6 +959,8 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Parameter and field defaults are evaluated again on every call and for every new struct (D5.20)
 - [ ] Calling a partial with a keyword it already bound is an error (D9.8)
 - [ ] Each loop element is checked against the loop variable's type (D8.7)
+- [ ] Runtime type checks follow D8.18: `isinstance` where possible, generics and unions taken apart, absence only for types `isinstance` refuses; a failed `typing` check explains why (D8.18, D8.19)
+- [ ] `unchecked` skips the type check but not the absence check, and is an error on Geode types (D8.20, D8.21)
 - [ ] A `NoReturn` function that returns raises an error (D12.13)
 - [ ] `??` replaces only absence and evaluates its fallback lazily; `!!` raises `AbsentError` with its message (D12.14, D12.17)
 - [ ] `geode.std.py.none` used anywhere but as an argument to a Python function is an error (D12.20)
@@ -984,7 +993,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] `geode.std.same(a, b)` for identity (D10.14)
 - [ ] `geode.std.replace` for a copy of a struct with changed fields (D15.28)
 - [ ] Only the builtins of D19.1 and D19.2 are available without `use`; others through `use builtins.x` (D19.1 to D19.4)
-- [ ] `AbsentError` in `geode.std`, extending `ValueError`, and `geode.std.py.none` (D12.18, D12.20)
+- [ ] `AbsentError` in `geode.std`, extending `ValueError`, `geode.std.py.none` and `geode.std.py.unchecked` (D12.18, D12.20, D8.20)
 - [ ] A test that filters a pandas DataFrame with a boolean mask (D10.2)
 
 ### Phase 6: diagnostics and warnings
