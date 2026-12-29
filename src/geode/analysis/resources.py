@@ -90,8 +90,12 @@ class ResourceChecker:
             case ast.Return(value=value):
                 if value is not None:
                     self.visit(value, ok=True)
-            case ast.Raise(value=value):
+            case ast.Raise(value=value, cause=cause):
                 self.visit(value, ok=True)
+                if cause is not None:
+                    self.visit(cause, ok=True)
+            case ast.Unset(target=target):
+                self.visit(target, ok=False)
             case ast.If(cond=cond, then=then, orelse=orelse):
                 self.visit(cond, ok=False)
                 self.stmts(then.stmts)
@@ -165,6 +169,9 @@ class ResourceChecker:
                 | ast.Compare(left=left, right=right)
                 | ast.Logic(left=left, right=right)
             ):
+                self.visit(left, ok=False)
+                self.visit(right, ok=False)
+            case ast.AbsenceOp(left=left, right=right):
                 self.visit(left, ok=False)
                 self.visit(right, ok=False)
             case ast.UnaryOp(operand=operand) | ast.TypeTest(value=operand):

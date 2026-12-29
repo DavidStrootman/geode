@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from typing import assert_never
 
 from geode import builtins
-from geode.analysis.missing import check_missing
 from geode.analysis.resources import ResourceChecker
 from geode.diagnostics import CompileError, Diagnostic
 from geode.parser import ast
@@ -190,6 +189,9 @@ def walk_expr(expr: ast.Expr) -> Iterator[ast.Expr]:
             yield from walk_expr(right)
         case ast.UnaryOp(operand=operand):
             yield from walk_expr(operand)
+        case ast.AbsenceOp(left=left, right=right):
+            yield from walk_expr(left)
+            yield from walk_expr(right)
         case ast.TypeTest(value=value):
             yield from walk_expr(value)
         case ast.ListLit(elements=elements):
@@ -248,6 +250,9 @@ class _Resolver:
     def __init__(self, module: ast.Module) -> None:
         self.module = module
         self.diagnostics: list[Diagnostic] = []
+        # Values where `unchecked(...)` and `geode.std.py.none` may appear (D8.20, D12.20).
+        self.unchecked_ok: set[int] = set()
+        self.none_ok: set[int] = set()
         self.names: dict[ast.Name, Binding] = {}
         self.module_scope: dict[str, Binding] = {}
         self.structs: dict[str, ast.StructDecl] = {}
@@ -290,12 +295,11 @@ class _Resolver:
         return Analysis(self.module, self.diagnostics, self.names, self.module_scope)
 
     def extra_checks(self) -> None:
-        """The `MISSING` guard check and the `with` warning, which need resolved names."""
+        """The `with` warning, which needs resolved names."""
         functions = list(self.functions.values()) + [
             m for s in self.structs.values() for m in s.methods
         ]
         for decl in functions:
-            check_missing(decl, self.diagnostics.append)
             ResourceChecker(self.python_name, self.diagnostics.append).run(
                 decl.body.stmts
             )
@@ -544,6 +548,7 @@ class _Resolver:
 
     def struct(self, decl: ast.StructDecl) -> None:
         self.check_base(decl)
+        self.check_const_struct(decl)
         seen: dict[str, Span] = {}
         for item in decl.fields:
             if item.name in seen:
@@ -553,14 +558,8 @@ class _Resolver:
             seen[item.name] = item.span
             self.check_type(item.type)
             if item.default is not None:
-                # Defaults are evaluated in module context (D15.17).
-                saved, self.fn = self.fn, None
-                saved_declared = self.declared_so_far
-                self.declared_so_far = set(self.module_scope)
-                self.expression(item.default)
-                self.check_literal(item.default, item.type)
-                self.declared_so_far = saved_declared
-                self.fn = saved
+                siblings = {f.name for f in self.struct_fields(decl.name)}
+                self.default_expression(item.default, item.type, siblings, "field")
         for method in decl.methods:
             if method.name in seen:
                 self.error(
@@ -613,8 +612,9 @@ class _Resolver:
         self.check_type(decl.ret, return_position=True)
 
     def check_defaults(self, decl: ast.FnDecl) -> None:
-        """D5.10, D5.13, D5.14, D5.30."""
+        """D5.10, D5.20, D5.21."""
         seen_default: ast.Param | None = None
+        siblings = {param.name for param in decl.params}
         for param in decl.params:
             if param.default is None:
                 if (
@@ -633,34 +633,35 @@ class _Resolver:
             if param.name == "self":
                 self.error("`self` can't have a default value", param.span)
                 continue
-            self.check_default_value(param.name, param.default, param.type)
+            self.default_expression(param.default, param.type, siblings, "parameter")
 
-    def check_default_value(
-        self, name: str, default: ast.Expr, type_: ast.TypeExpr | None
+    def default_expression(
+        self,
+        default: ast.Expr,
+        type_: ast.TypeExpr | None,
+        siblings: set[str],
+        what: str,
     ) -> None:
-        if isinstance(default, ast.Name) and default.name == builtins.MISSING_NAME:
-            if type_ is not None and not self.type_includes(type_, "Missing"):
+        """A default is evaluated in module context, at every use (D5.20, D5.21)."""
+        for sub in walk_expr(default):
+            if isinstance(sub, ast.Name) and sub.name in siblings:
                 self.error(
-                    f"parameter `{name}` has the default `MISSING`, so its type needs `or Missing`",
-                    default.span,
-                    f"for example `{name}: List[int] or Missing = MISSING` (D5.14)",
+                    f"a default can't refer to the {what} `{sub.name}`",
+                    sub.span,
+                    "a default can only use module-level names; set it in the body instead (D5.21)",
                 )
-            return
-        collection = self.collection_type(type_) if type_ is not None else None
-        if _immutable_literal(default) or (
-            isinstance(default, ast.ListLit)
-            and collection is not None
-            and collection.base.name == "Tuple"
-            and all(_immutable_literal(element) for element in default.elements)
-        ):
-            return
-        self.error(
-            f"the default value of `{name}` must be immutable",
-            default.span,
-            "use a number, string, `bool` or a `Tuple` of these; for a mutable value use "
-            f"`{name}: List[int] or Missing = MISSING` and a guard `if {name} is Missing {{ {name} = [] }}` "
-            "(D5.13, D5.14, D5.30)",
-        )
+                return
+        saved, self.fn = self.fn, None
+        saved_declared = self.declared_so_far
+        saved_scopes = self.top_scopes
+        self.top_scopes = []
+        self.declared_so_far = set(self.module_scope)
+        self.expression(default)
+        if type_ is not None:
+            self.check_literal(default, type_)
+        self.declared_so_far = saved_declared
+        self.top_scopes = saved_scopes
+        self.fn = saved
 
     def type_includes(self, type_: ast.TypeExpr, name: str) -> bool:
         type_ = self.resolve_alias(type_)
@@ -669,6 +670,121 @@ class _Resolver:
         if isinstance(type_, ast.UnionType):
             return any(self.type_includes(option, name) for option in type_.options)
         return False
+
+    def is_const_struct(self, name: str) -> bool:
+        struct = self.structs.get(name)
+        return struct is not None and struct.const
+
+    def check_const_struct(self, decl: ast.StructDecl) -> None:
+        """D15.25 to D15.30."""
+        base = decl.base
+        base_struct = (
+            self.structs.get(base.parts[0])
+            if base is not None and len(base.parts) == 1
+            else None
+        )
+        if not decl.const:
+            if base_struct is not None and base_struct.const:
+                self.error(
+                    f"struct `{decl.name}` can't extend the const struct `{base_struct.name}`",
+                    base.span if base else decl.name_span,
+                    f"declare it as `const struct {decl.name}` too (D15.25)",
+                )
+            return
+        if base is not None:
+            classes = self.error_class_of_name(base.parts)
+            if classes and any(
+                (self.is_error_class(c) and c[0] != "struct")
+                or (c[0] == "struct" and self.is_error_class(c))
+                for c in classes
+            ):
+                self.error(
+                    "an error struct can't be const",
+                    decl.name_span,
+                    "Python changes exceptions after they're raised (`__traceback__`, `__context__`, notes); "
+                    f"declare `struct {decl.name}` without `const` (D15.26)",
+                )
+                return
+            if base_struct is None or not base_struct.const:
+                self.error(
+                    f"const struct `{decl.name}` can only extend another const struct",
+                    base.span,
+                    "(D15.25)",
+                )
+        for method in decl.methods:
+            if method.name == "__eq__":
+                self.error(
+                    "a const struct can't define `__eq__`",
+                    method.name_span,
+                    "Python makes a class with its own `__eq__` unhashable; see O37 (D15.27)",
+                )
+        for item in decl.fields:
+            verdict = self.hashable(item.type, set())
+            if verdict == "error":
+                self.error(
+                    f"field `{item.name}` of const struct `{decl.name}` has a type that isn't hashable",
+                    item.type.span,
+                    "a const struct's fields are `int`, `float`, `str`, `bool`, `bytes`, `Nothing`, const structs, "
+                    "or `Tuple`s and unions of these (D15.29)",
+                )
+            elif verdict == "warn":
+                self.warning(
+                    f"field `{item.name}` of const struct `{decl.name}` has a Python class as its type, which may not be hashable",
+                    item.type.span,
+                    "Geode doesn't check Python classes for hashability yet (D15.30)",
+                )
+
+    def hashable(self, type_: ast.TypeExpr, seen: set[str]) -> str:
+        """ "ok", "warn" (a Python class) or "error", for D15.29 and D15.30."""
+        match type_:
+            case ast.NamedType(parts=parts):
+                if len(parts) == 1:
+                    name = parts[0]
+                    if name in ("int", "float", "str", "bool", "Nothing"):
+                        return "ok"
+                    if name in self.structs:
+                        return "ok" if self.structs[name].const else "error"
+                    if name in self.aliases and name not in seen:
+                        return self.hashable(self.aliases[name].type, seen | {name})
+                    if name in builtins.BUILTIN_TYPE_NAMES:
+                        return "error"
+                binding = self.module_scope.get(parts[0])
+                if (
+                    binding is not None
+                    and binding.what is What.IMPORT
+                    and isinstance(binding.decl, ast.UseItem)
+                ):
+                    path = binding.decl.path + parts[1:]
+                    if path == ("builtins", "bytes"):
+                        return "ok"
+                    if path == ("builtins", "object"):
+                        return "error"
+                    return "warn"
+                return "error"
+            case ast.GenericType(base=base, args=args):
+                if base.name != "Tuple":
+                    return "error"
+                verdicts = [self.hashable(arg, seen) for arg in args]
+                return (
+                    "error"
+                    if "error" in verdicts
+                    else "warn"
+                    if "warn" in verdicts
+                    else "ok"
+                )
+            case ast.UnionType(options=options):
+                verdicts = [self.hashable(option, seen) for option in options]
+                return (
+                    "error"
+                    if "error" in verdicts
+                    else "warn"
+                    if "warn" in verdicts
+                    else "ok"
+                )
+            case ast.FnType():
+                return "error"
+            case _:
+                assert_never(type_)
 
     def check_dunder(self, struct: ast.StructDecl, method: ast.FnDecl) -> None:
         """D15.20 to D15.23."""
@@ -890,11 +1006,29 @@ class _Resolver:
             case _:
                 assert_never(type_)
 
+    def is_any(self, type_: ast.NamedType) -> bool:
+        """`Any`, or `typing.Any` through `use` (D8.22)."""
+        binding = self.module_scope.get(type_.parts[0])
+        if (
+            binding is not None
+            and binding.what is What.IMPORT
+            and isinstance(binding.decl, ast.UseItem)
+        ):
+            return binding.decl.path + type_.parts[1:] == ("typing", "Any")
+        return type_.parts == ("Any",)
+
     def check_named_type(
         self, type_: ast.NamedType, return_position: bool, has_args: bool
     ) -> None:
         name = type_.parts[0]
         span = type_.span
+        if self.is_any(type_):
+            self.error(
+                "`Any` isn't allowed as a type",
+                span,
+                "write the value's real type; Python's `type(value)` shows it (D8.22)",
+            )
+            return
         if len(type_.parts) > 1:
             binding = self.module_scope.get(name)
             if binding is None or binding.what is not What.IMPORT:
@@ -1011,6 +1145,11 @@ class _Resolver:
             case ast.Let():
                 self.let(stmt, module_level=False)
             case ast.Assign(target=target, value=value):
+                found = (
+                    self.lookup(target.name) if isinstance(target, ast.Name) else None
+                )
+                declared = found.type if found is not None else None
+                self.binding_value(value, declared)
                 self.expression(value)
                 binding = self.assign_target(target)
                 if binding is not None and binding.type is not None:
@@ -1056,9 +1195,31 @@ class _Resolver:
                     )
             case ast.Return():
                 self.return_statement(stmt)
-            case ast.Raise(value=value):
+            case ast.Raise(value=value, cause=cause):
                 self.expression(value)
                 self.check_raise(stmt)
+                if cause is not None:
+                    self.expression(cause)
+                    classes = self.raised_classes(cause)
+                    if isinstance(
+                        cause,
+                        ast.IntLit
+                        | ast.FloatLit
+                        | ast.StrLit
+                        | ast.BoolLit
+                        | ast.ListLit
+                        | ast.MapLit,
+                    ) or (
+                        classes is not None
+                        and not all(self.is_error_class(c) for c in classes)
+                    ):
+                        self.error(
+                            "the cause after `from` must be an error",
+                            cause.span,
+                            "for example `raise ConfigError(path=path) from err` (D16.21)",
+                        )
+            case ast.Unset(target=target):
+                self.unset_statement(target)
             case ast.Match():
                 self.match_statement(stmt)
             case ast.BlockStmt(block=block):
@@ -1135,6 +1296,7 @@ class _Resolver:
     def with_statement(self, stmt: ast.With) -> None:
         self.push_scope()
         for item in stmt.items:
+            self.binding_value(item.value, item.type)
             self.expression(item.value)
             self.check_type(item.type)
             self.check_literal(item.value, item.type)
@@ -1143,8 +1305,126 @@ class _Resolver:
         self.block(stmt.body, new_scope=False)
         self.pop_scope()
 
+    def unset_statement(self, target: ast.Expr) -> None:
+        """D12.21, D12.22."""
+        if isinstance(target, ast.Name):
+            binding = self.assign_target(target)
+            if (
+                binding is not None
+                and binding.type is not None
+                and not type_includes_nothing(binding.type, self.aliases)
+            ):
+                self.error(
+                    f"can't `unset` `{target.name}`: its type doesn't include `Nothing`",
+                    target.span,
+                    "only a value whose type includes `or Nothing` can be made absent (D12.22)",
+                )
+            return
+        self.assign_target(target)
+        if isinstance(target, ast.Attribute):
+            struct = self.struct_of(target.obj)
+            if struct is not None:
+                field_ = next(
+                    (
+                        f
+                        for f in self.struct_fields(struct.name)
+                        if f.name == target.name
+                    ),
+                    None,
+                )
+                if field_ is not None and not type_includes_nothing(
+                    field_.type, self.aliases
+                ):
+                    self.error(
+                        f"can't `unset` field `{target.name}`: its type doesn't include `Nothing`",
+                        target.span,
+                        "(D12.22)",
+                    )
+        elif isinstance(target, ast.Index) and isinstance(target.obj, ast.Name):
+            binding = self.names.get(target.obj)
+            declared = (
+                self.resolve_alias(binding.type)
+                if binding is not None and binding.type is not None
+                else None
+            )
+            if (
+                isinstance(declared, ast.GenericType)
+                and declared.base.name == "Dict"
+                and len(declared.args) == 2
+                and not type_includes_nothing(declared.args[1], self.aliases)
+            ):
+                self.error(
+                    "can't `unset` this entry: the mapping's value type doesn't include `Nothing`",
+                    target.span,
+                    "to remove the key, use the mapping's `.pop()` method (D12.21, D12.22)",
+                )
+
+    def struct_of(self, expr: ast.Expr) -> ast.StructDecl | None:
+        """The struct an expression's written type names, if known before running."""
+        if isinstance(expr, ast.Name):
+            binding = self.names.get(expr)
+            if binding is not None and binding.type is not None:
+                declared = self.resolve_alias(binding.type)
+                if isinstance(declared, ast.NamedType) and len(declared.parts) == 1:
+                    return self.structs.get(declared.parts[0])
+        return None
+
+    def is_geode_type(self, type_: ast.TypeExpr, seen: set[str] | None = None) -> bool:
+        """Whether a type is one of Geode's own, which `unchecked` may not be used for (D8.21)."""
+        seen = seen or set()
+        match type_:
+            case ast.NamedType(parts=parts):
+                if len(parts) > 1:
+                    return False
+                name = parts[0]
+                if name in self.aliases and name not in seen:
+                    return self.is_geode_type(self.aliases[name].type, seen | {name})
+                return (
+                    name in self.structs
+                    or name in builtins.TYPE_ONLY_NAMES
+                    or name in builtins.VALUE_TYPE_NAMES
+                )
+            case ast.GenericType(base=base):
+                return base.name in builtins.GENERIC_ARITY
+            case ast.UnionType(options=options):
+                return all(self.is_geode_type(option, seen) for option in options)
+            case ast.FnType():
+                return True
+            case _:
+                assert_never(type_)
+
+    def binding_value(self, value: ast.Expr, type_: ast.TypeExpr | None) -> None:
+        """Mark a value that is bound to a declared type, where `unchecked(...)` may appear (D8.20, D8.21)."""
+        self.unchecked_ok.add(id(value))
+        if type_ is not None and self.is_unchecked(value) and self.is_geode_type(type_):
+            self.error(
+                "`unchecked` isn't needed for a Geode type",
+                value.span,
+                "Geode types can always be checked; `unchecked` is only for Python classes (D8.21)",
+            )
+
+    def is_unchecked(self, expr: ast.Expr) -> bool:
+        return (
+            isinstance(expr, ast.Call)
+            and self.python_name_quiet(expr.func) == "geode.std.py.unchecked"
+        )
+
+    def python_name_quiet(self, expr: ast.Expr) -> str | None:
+        parts = _dotted(expr)
+        if parts is None:
+            return None
+        binding = self.lookup(parts[0])
+        if (
+            binding is not None
+            and binding.what is What.IMPORT
+            and isinstance(binding.decl, ast.UseItem)
+        ):
+            return ".".join(binding.decl.path + parts[1:])
+        return None
+
     def let(self, stmt: ast.Let, module_level: bool) -> None:
         if stmt.value is not None:
+            self.binding_value(stmt.value, stmt.type)
             self.expression(stmt.value)
             self.check_literal(stmt.value, stmt.type)
         self.check_type(stmt.type)
@@ -1175,6 +1455,14 @@ class _Resolver:
     def assign_target(self, target: ast.Expr) -> Binding | None:
         if not isinstance(target, ast.Name):
             self.expression(target)
+            if isinstance(target, ast.Attribute):
+                struct = self.struct_of(target.obj)
+                if struct is not None and struct.const:
+                    self.error(
+                        f"can't assign field `{target.name}`: `{struct.name}` is a const struct",
+                        target.span,
+                        f"make a changed copy with `replace(value, {target.name}=...)` from `geode.std` (D15.23, D15.28)",
+                    )
             return None
         binding = self.lookup(target.name)
         if binding is None:
@@ -1221,6 +1509,9 @@ class _Resolver:
 
     def return_statement(self, stmt: ast.Return) -> None:
         if stmt.value is not None:
+            self.binding_value(
+                stmt.value, self.fn.decl.ret if self.fn is not None else None
+            )
             self.expression(stmt.value)
         if self.fn is None:
             self.error("`return` outside a function", stmt.span)
@@ -1262,37 +1553,52 @@ class _Resolver:
             case ast.WildcardPattern() | ast.LiteralPattern() | ast.NothingPattern():
                 pass
             case ast.CapturePattern(name=name, span=span):
-                binding = self.module_scope.get(name)
-                if (
-                    binding is not None and binding.what in (What.STRUCT, What.TYPE)
-                ) or (name in builtins.BUILTIN_TYPE_NAMES):
-                    self.error(
-                        f"`{name}` is a type, so this pattern would capture any value",
-                        span,
-                        f"to match the type, write `{name}()` (D14.5)",
-                    )
-                    return
                 self.declare(name, What.PATTERN, None, span, pattern)
-            case ast.ClassPattern(cls=cls, positional=positional, keywords=keywords):
-                self.check_pattern_class(cls)
-                for sub in positional:
-                    self.pattern(sub)
-                for keyword in keywords:
-                    self.pattern(keyword.pattern)
-                struct = self.structs.get(cls.name) if len(cls.parts) == 1 else None
-                if struct is not None:
-                    names = [f.name for f in self.struct_fields(struct.name)]
-                    if len(positional) > len(names):
+            case ast.ValuePattern(value=value, span=span):
+                if isinstance(value, ast.Name):
+                    binding = self.lookup(value.name)
+                    if (
+                        binding is not None and binding.what in (What.STRUCT, What.TYPE)
+                    ) or (
+                        binding is not None
+                        and binding.kind is BindingKind.BUILTIN
+                        and value.name in builtins.BUILTIN_TYPE_NAMES
+                    ):
                         self.error(
-                            f"struct `{struct.name}` has {len(names)} field(s), but the pattern has {len(positional)}",
-                            pattern.span,
+                            f"`{value.name}` is a type, not a value",
+                            span,
+                            f"to match the type, write `{value.name}()`; to bind the value, write `let name` (D14.8)",
                         )
-                    for keyword in keywords:
-                        if keyword.name not in names:
-                            self.error(
-                                f"struct `{struct.name}` has no field `{keyword.name}`",
-                                keyword.span,
-                            )
+                        return
+                self.expression(value)
+            case ast.ClassPattern(cls=cls, fields=fields):
+                self.check_pattern_class(cls)
+                struct = self.structs.get(cls.name) if len(cls.parts) == 1 else None
+                names = (
+                    {f.name for f in self.struct_fields(struct.name)}
+                    if struct is not None
+                    else None
+                )
+                seen: set[str] = set()
+                for field_pattern in fields:
+                    if field_pattern.name in seen:
+                        self.error(
+                            f"field `{field_pattern.name}` appears twice in this pattern",
+                            field_pattern.span,
+                        )
+                    seen.add(field_pattern.name)
+                    if (
+                        names is not None
+                        and struct is not None
+                        and not self.has_python_base(struct)
+                        and field_pattern.name not in names
+                    ):
+                        self.error(
+                            f"struct `{struct.name}` has no field `{field_pattern.name}`",
+                            field_pattern.span,
+                            "(D14.7)",
+                        )
+                    self.pattern(field_pattern.pattern)
             case _:
                 assert_never(pattern)
 
@@ -1363,6 +1669,27 @@ class _Resolver:
             if isinstance(sub, ast.Name):
                 self.name(sub)
         for sub in subs:
+            if isinstance(sub, ast.Call | ast.Partial):
+                self.mark_arguments(sub)
+            if (
+                isinstance(sub, ast.Name | ast.Attribute)
+                and self.python_name_quiet(sub) == "geode.std.py.none"
+                and id(sub) not in self.none_ok
+            ):
+                self.error(
+                    "`none` may only be passed as an argument to a Python function",
+                    sub.span,
+                    "absence in Geode comes from a bare `return`, an `or Nothing` declaration or `unset` (D12.20)",
+                )
+            if self.is_unchecked(sub) and id(sub) not in self.unchecked_ok:
+                self.error(
+                    "`unchecked(...)` must be the value of a declaration, an assignment, an argument or a `return`",
+                    sub.span,
+                    "it skips the type check of the binding it is the value of (D8.20)",
+                )
+            if isinstance(sub, ast.AbsenceOp):
+                self.absence_op(sub)
+        for sub in subs:
             match sub:
                 case ast.Name():
                     pass
@@ -1392,6 +1719,74 @@ class _Resolver:
                     )
                 case _:
                     pass
+
+    def mark_arguments(self, call: ast.Call | ast.Partial) -> None:
+        """Arguments may be `unchecked(...)`; arguments of Python calls may be `none` (D8.20, D12.20)."""
+        decl: object = None
+        if isinstance(call.func, ast.Name):
+            binding = self.names.get(call.func) or self.lookup(call.func.name)
+            if binding is not None and binding.what in (What.FUNCTION, What.STRUCT):
+                decl = binding.decl
+        params: dict[str, ast.TypeExpr | None] = {}
+        positional: list[ast.TypeExpr | None] = []
+        if isinstance(decl, ast.FnDecl):
+            params = {p.name: p.type for p in decl.params}
+            positional = [
+                p.type for p in decl.params if p.kind is not ast.ParamKind.KEYWORD_ONLY
+            ]
+        elif isinstance(decl, ast.StructDecl):
+            params = {f.name: f.type for f in self.struct_fields(decl.name)}
+        index = 0
+        for arg in call.args:
+            declared: ast.TypeExpr | None = None
+            if arg.name is None:
+                declared = positional[index] if index < len(positional) else None
+                index += 1
+            else:
+                declared = params.get(arg.name)
+            self.binding_value(arg.value, declared)
+            if decl is None and isinstance(call, ast.Call):
+                self.none_ok.add(id(arg.value))
+
+    def absence_op(self, expr: ast.AbsenceOp) -> None:
+        """D12.16, D12.17."""
+        if expr.op is ast.AbsenceOpKind.DEFAULT and self.cannot_be_absent(expr.left):
+            self.warning(
+                "the left side of `??` can't be absent, so the default is never used",
+                expr.left.span,
+                "`??` only replaces absence (D12.14, D12.16)",
+            )
+        if expr.op is ast.AbsenceOpKind.EXPECT and isinstance(
+            expr.right,
+            ast.IntLit | ast.FloatLit | ast.BoolLit | ast.ListLit | ast.MapLit,
+        ):
+            self.error(
+                "the message after `!!` must be a `str`", expr.right.span, "(D12.17)"
+            )
+
+    def cannot_be_absent(self, expr: ast.Expr) -> bool:
+        match expr:
+            case (
+                ast.IntLit()
+                | ast.FloatLit()
+                | ast.StrLit()
+                | ast.BoolLit()
+                | ast.ListLit()
+                | ast.MapLit()
+            ):
+                return True
+            case ast.AbsenceOp(op=ast.AbsenceOpKind.EXPECT):
+                return True
+            case ast.Name():
+                binding = self.names.get(expr)
+                return (
+                    binding is not None
+                    and binding.type is not None
+                    and binding.what not in (What.IMPORT, What.FUNCTION, What.STRUCT)
+                    and not type_includes_nothing(binding.type, self.aliases)
+                )
+            case _:
+                return False
 
     def type_test(self, type_: ast.TypeExpr) -> None:
         if isinstance(type_, ast.NamedType) and len(type_.parts) == 1:
@@ -1534,13 +1929,6 @@ class _Resolver:
             return
         if binding is None:
             self.unknown_name(name)
-            return
-        if binding.kind is BindingKind.BUILTIN and name.name == builtins.MISSING_NAME:
-            self.error(
-                "`MISSING` may only be used as a parameter default",
-                name.span,
-                "test for it with `x is Missing` (D5.14)",
-            )
             return
         if (
             binding.kind is BindingKind.BUILTIN
@@ -1774,11 +2162,20 @@ class _Resolver:
                     and func.name in builtins.NO_RETURN_NAMES
                 ):
                     return False
+                # Decided from types only (D5.22, D5.23).
                 if binding.what is What.FUNCTION and isinstance(
                     binding.decl, ast.FnDecl
                 ):
                     return not is_named(binding.decl.ret, "NoReturn")
-                return True
+                declared = (
+                    self.resolve_alias(binding.type)
+                    if binding.type is not None
+                    else None
+                )
+                return not (
+                    isinstance(declared, ast.FnType)
+                    and is_named(declared.ret, "NoReturn")
+                )
             case (
                 ast.Let()
                 | ast.Assign()
@@ -1788,6 +2185,7 @@ class _Resolver:
                 | ast.StructDecl()
                 | ast.TypeAlias()
                 | ast.Use()
+                | ast.Unset()
             ):
                 return True
             case _:
@@ -1858,10 +2256,8 @@ class _Resolver:
                     covered.add("Nothing")
                 case ast.LiteralPattern(value=bool() as value):
                     covered.add("True" if value else "False")
-                case ast.ClassPattern(
-                    cls=cls, positional=positional, keywords=keywords
-                ):
-                    subs = [*positional, *(k.pattern for k in keywords)]
+                case ast.ClassPattern(cls=cls, fields=fields):
+                    subs = [f.pattern for f in fields]
                     if all(
                         isinstance(s, ast.WildcardPattern | ast.CapturePattern)
                         for s in subs
