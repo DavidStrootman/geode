@@ -475,6 +475,7 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // let q: int = a // b         `//` starts a comment; use `floor_div(a, b)` (D10.10)
 // let s: str = 'text'         single quotes; use "text" (D17.2)
 // import pandas               use `use`: it binds the last part of the path (D18.8)
+// del cached                  use `unset cached`, or `.pop()` to remove a key (D12.23)
 // if count == "1" { }          comparing incompatible types (D10.15)
 // if True == 1 { }            `bool` doesn't compare with `int` (D10.15)
 // if a is b { }               `is` needs a type on the right; use `geode.std.same(a, b)` for identity (D10.13, D10.14)

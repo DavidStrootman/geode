@@ -142,11 +142,12 @@ Collected from the rules in this document:
 |---|---|
 | Declarations | `let`, `const`, `fn`, `struct`, `extends`, `type`, `use`, `as` |
 | Control flow | `if`, `else`, `for`, `in`, `loop`, `break`, `continue`, `match`, `return` |
+| Absence | `unset` (D12.23) |
 | Errors and cleanup | `raise`, `raises`, `try`, `catch`, `with` (D16.13) |
 | Operators | `and`, `or`, `not` (D4.8), `is` (D10.13) |
 | Constants | `True`, `False` (D17.1), `MISSING` (D5.16) |
 | Types with a special role | `Nothing`, `Never`, `NoReturn`, `Missing` |
-| Reserved, with an explanatory error | `finally` (D16.17), `import` (D18.8) |
+| Reserved, with an explanatory error | `finally` (D16.17), `import` (D18.8), `del` (D12.23) |
 
 ## 3. Types
 
@@ -200,6 +201,16 @@ fn find_user(name: str) -> User or Nothing {
 }
 
 if cached is Nothing { ... }
+
+let name: str = cached ?? "anonymous"    // default when absent
+let user: User = find_user("ada") !! "ada must exist"   // raises AbsentError when absent
+
+use geode.std.py.none
+let ordered: List[str] = sorted(names, key=none)   // `None` only as an argument to Python
+
+unset cached                             // cached is absent again
+unset user.nickname                      // also fields and mapping entries
+unset scores["ada"]                      // the key stays; its value becomes absent
 ```
 
 | Type | How many values it has | Meaning | Where it's written |
@@ -208,7 +219,7 @@ if cached is Nothing { ... }
 | `Never` | Zero | "This can't happen" | Parameters, exhaustiveness checks |
 | `NoReturn` | Zero (the same type as `Never`) | "This function doesn't finish" | Return types only |
 
-- `Nothing` is the type of absence. It has exactly one value, but that value has no literal: `Nothing` can only be written as a type. Absence comes from a bare `return` (D12.9), an `or Nothing` declaration without an initializer (D6.8), or Python returning `None` (D12.1). Geode has no `None` literal (D12.2).
+- `Nothing` is the type of absence. It has exactly one value, but that value has no literal: `Nothing` can only be written as a type. Absence comes from a bare `return` (D12.9), an `or Nothing` declaration without an initializer (D6.8), an `unset` statement (D12.21), or Python returning `None` (D12.1). Geode has no `None` literal (D12.2).
 - A value that may be absent says so in its type: `str or Nothing` (D12.3).
 - A function that returns no value has the return type `Nothing` (`fn log(...) -> Nothing`) (D12.4).
 - A bare `return` in a function returning `T or Nothing` (or `Nothing`) returns absence (D12.9).
@@ -216,6 +227,16 @@ if cached is Nothing { ... }
 - At runtime, absence is Python's `None` (D2.4). Binding a `None` to a type without `or Nothing` is an error: at runtime in the interpreter, and at check time once the type checker exists (D12.5).
 - A value from Python that may be `None` needs a default or an accepted error before it can be used as a non-optional value (D12.6).
 - Passing `None` into Python (`sorted(key=None)` and so on) goes through the stdlib, not a literal (D12.7).
+- **Default:** `x ?? fallback` gives `x` when it isn't absent and `fallback` when it is. Only absence is replaced; `0`, `""` and `[]` are kept, unlike Python's `or`. The fallback is evaluated only when it's needed (D12.14).
+- The type of `x ?? fallback` is `x`'s type without `Nothing`, joined with the fallback's type: `str or Nothing` with a `str` fallback gives `str` (D12.15).
+- `??` groups from the right, so `a ?? b ?? c` is `a ?? (b ?? c)`. A `??` whose left side can't be absent gives a warning (D12.16).
+- **Accepting the error:** `x !! "message"` gives `x` when it isn't absent, and raises `AbsentError` with that message when it is. The message must be a `str` and is evaluated only when it's needed. The result type is `x`'s type without `Nothing` (D12.17).
+- `AbsentError` lives in `geode.std` and extends Python's `ValueError`. Like errors from other operations (`xs[i]`), it doesn't need to be listed after `raises` (D16.3) (D12.18).
+- `??` and `!!` share one precedence level: below arithmetic and above comparisons, so `x ?? 0 + 1` is `x ?? (0 + 1)` and `x ?? 0 == 1` is `(x ?? 0) == 1`. They group from the right, so `a ?? b !! "msg"` is `a ?? (b !! "msg")` (D12.19).
+- **`None` for Python:** the value for D12.7 is `geode.std.py.none`. It may only be used as an argument in a call to a Python function: `sorted(xs, key=none)`. Anywhere else (assigning it, returning it, passing it to a Geode function) it's an error, so absence in Geode code still only comes from the sources in D12.1, D6.8, D12.9 and D12.21 (D12.20).
+- **Clearing:** `unset x` makes a variable absent again. It also works on a field (`unset user.nickname`) and a mapping entry (`unset scores["ada"]`), where the key stays and its value becomes absent. To remove a key, use the mapping's own methods, such as `.pop()` (D12.21).
+- `unset` on a target whose type doesn't include `Nothing` is an error (D12.22).
+- `unset` is a keyword. `del` is reserved and unused: writing it is an error that explains that Python's `del` removes a name or key, and suggests `unset` to make a value absent or `.pop()` to remove a key (D12.23).
 
 ### 3.5 `Never` and `NoReturn`
 
@@ -668,7 +689,7 @@ use geode.std.ops.(
 - Stdlib functions are named after what they do (`bit_or`, `bit_and`, `union`), not after the character (D10.4).
 - There are variadic helpers for combining several conditions: `any_of(a, b, c)` and `all_of(a, b, c)`, built from `functools.reduce` and `operator.or_`/`operator.and_` (D10.5).
 - Common short functions that would otherwise be lambdas live in a helper module of `geode.std`, like Python's `operator` and `functools`: operator functions (`mul`, `add`, ...), attribute and item getters, and similar. Module names are chosen when the stdlib is built (D10.9).
-- Also in the stdlib: `geode.std.ops.bit_or` (D10.8), `geode.std.ops.floor_div` (D10.10), `geode.std.same` (D10.14), the `MISSING` sentinel (D5.14), and a way to pass `None` to Python (D12.7).
+- Also in the stdlib: `geode.std.ops.bit_or` (D10.8), `geode.std.ops.floor_div` (D10.10), `geode.std.same` (D10.14), the `MISSING` sentinel (D5.14), `geode.std.py.none` for passing `None` to Python (D12.20), and `AbsentError` (D12.18).
 - The stdlib source lives in `src/geode/std/`, so the folder matches the import name. It can be written in Python first and ported to Geode later (D10.6).
 
 ---
@@ -706,6 +727,7 @@ How Geode constructs become Python in phase 2:
 | `f\|x\|` | `functools.partial(f, x)`, wrapped in a check when keywords are bound (D9.8) | D9.6 |
 | Calls to known stdlib operators | Optionally the operator itself (`ast.BinOp(op=ast.BitOr())`) | D10.7 |
 | `x is T`, `x is Nothing`, `x is Missing`, `same(a, b)` | `isinstance(x, T)`, `x is None`, `x is MISSING`, `a is b` | D10.18 |
+| `x ?? y`, `x !! "msg"` | `t if (t := x) is not None else y`, and the same with a call that raises `AbsentError("msg")`, using a fresh temporary name | D12.14, D12.17 |
 | Locals | Python locals with the same name, without renaming; sibling blocks share one Python variable | D13.9 |
 | A local that shadows a module-level name or builtin (allowed by D13.6) | Renamed, for example `count` to `count_1`. Python treats a name assigned anywhere in a function as local to the whole function, so without renaming, earlier reads of the module-level name or builtin would fail with `UnboundLocalError`. | D13.9 |
 | `match` | Python's `match` statement | D14.3 |
@@ -749,7 +771,6 @@ These decisions were made earlier and later replaced. They're kept so that their
 | O21 | `const` fields, and frozen structs: a mutable struct can't be hashed, so it can't go in a `Set` or be a mapping key. Freeze a struct automatically when all its fields are `const`? | A struct with its own `__eq__` isn't hashable either, as in Python. |
 | O23 | What structs compile into: a Python `@dataclass` (with `kw_only=True` and `__match_args__` for patterns), a plain class, or something else. | Left open for now. |
 | O36 | Relative imports (Python's `from . import x`). Geode's `super` already means the base class (D15.13), so Rust's `super::` doesn't fit. | Left for later. |
-| O13 | `Nothing` details: the default operator (such as `??`), the accept-the-error form (such as `.expect("msg")`), the stdlib name for passing `None` to Python, and how to make a variable absent without a value (a statement such as `clear x`). Bare `return` (D12.9) and declarations without an initializer (D6.8) are decided. | `Nothing` is decided (D12). Python's `or` doesn't work as a default, because it also replaces `0`, `""` and `[]`. |
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | |
 
 ---
@@ -780,6 +801,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] A file that ends inside a block comment is an error pointing at the unclosed `/*` (D4.13)
 - [ ] `raise`, `raises`, `try`, `catch` and `with` are keywords, and `finally` is reserved (D16.13)
 - [ ] `use` is a keyword, and `import` is reserved with a hint (D18.1, D18.8)
+- [ ] `unset` is a keyword, and `del` is reserved with a hint (D12.23)
 - [ ] Bitwise operators `&`, `^`, `~`, `<<` and `>>` are lexed (D10.8)
 - [ ] Errors report the file, line and column
 - [ ] Tests for every rule above
@@ -843,6 +865,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] A declaration without an initializer is accepted only for `or Nothing` types, and starts absent (D6.8, D6.9)
 - [ ] `Nothing` is accepted only in type position; as a value it's an error (D12.1)
 - [ ] There is no `None` literal (D12.2)
+- [ ] `??` and `!!` parse at one precedence level, below arithmetic and above comparisons, grouping from the right (D12.16, D12.19)
 - [ ] `f|x|` parses as a partial, as a postfix form like a call (D9.1)
 - [ ] Partials accept keyword arguments (D9.7)
 - [ ] `f||` is an error (D9.2)
@@ -867,6 +890,9 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Calling a partial with a keyword it already bound is an error (D9.8)
 - [ ] Each loop element is checked against the loop variable's type (D8.7)
 - [ ] A `NoReturn` function that returns raises an error (D12.13)
+- [ ] `??` replaces only absence and evaluates its fallback lazily; `!!` raises `AbsentError` with its message (D12.14, D12.17)
+- [ ] `geode.std.py.none` used anywhere but as an argument to a Python function is an error (D12.20)
+- [ ] `unset` makes a variable, field or mapping value absent; the key stays (D12.21)
 - [ ] `raise` raises a Python exception, `catch` clauses run in order, and uncaught errors propagate (D16.1, D16.7)
 - [ ] `with` calls `__exit__` when the block ends, also on errors (D16.15)
 - [ ] Structs are created with keyword arguments, have mutable fields and can be matched by position (D15.3, D15.5, D15.6)
@@ -894,6 +920,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] `geode.std.same(a, b)` for identity (D10.14)
 - [ ] Only the builtins of D19.1 and D19.2 are available without `use`; others through `use builtins.x` (D19.1 to D19.4)
 - [ ] The `MISSING` sentinel and its `Missing` type (D5.14)
+- [ ] `AbsentError` in `geode.std`, extending `ValueError`, and `geode.std.py.none` (D12.18, D12.20)
 - [ ] A test that filters a pandas DataFrame with a boolean mask (D10.2)
 
 ### Phase 6: diagnostics and warnings
@@ -913,6 +940,8 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Type unions (D8.4)
 - [ ] `Never` and `NoReturn`, including the error when a `NoReturn` function can return (D12.10 to D12.13)
 - [ ] Python calls that may return `None` must be bound to an `or Nothing` type or handled (D12.5)
+- [ ] The result types of `??` and `!!`, and the warning for a `??` whose left side can't be absent (D12.15, D12.16)
+- [ ] `unset` on a target whose type doesn't include `Nothing` is an error (D12.22)
 
 ### Phase 8: compiler to Python AST
 
