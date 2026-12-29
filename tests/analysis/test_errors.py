@@ -74,7 +74,7 @@ def test_noreturn_with_raises():
 
 def test_raise_must_be_known():
     # D16.24
-    diagnostic = error("fn f(x: Any) -> int {\n    raise x\n}")
+    diagnostic = error("fn f(x: int) -> int {\n    raise x\n}")
     assert diagnostic.message == "Geode can't tell which error this raises"
     assert_clean("fn f(e: ValueError) -> int or raises ValueError {\n    raise e\n}")
 
@@ -119,7 +119,7 @@ fn describe(t: str) -> str {
         return str(parse(t))
     } catch err: InputError {
         match err {
-            ParseError(text) => { return text }
+            ParseError(let text) => { return text }
             ValueError() => { return "bad value" }
         }
     }
@@ -171,9 +171,9 @@ def test_with_flow_and_scope():
     [
         'print(open("x").read())',
         'open("x")',
-        'let f: Any = open("x")\nprint(f.read())',
-        'use sqlite3\nlet c: Any = sqlite3.connect("db")\nc.close()',
-        'use sqlite3.connect\nlet c: Any = connect("db")\nc.close()',
+        'use io.TextIOBase\nlet f: TextIOBase = open("x")\nprint(f.read())',
+        'use sqlite3\nlet c: sqlite3.Connection = sqlite3.connect("db")\nc.close()',
+        'use sqlite3.(connect, Connection)\nlet c: Connection = connect("db")\nc.close()',
     ],
 )
 def test_resource_without_with_warns(program):
@@ -187,9 +187,9 @@ def test_resource_without_with_warns(program):
     "program",
     [
         'use typing.TextIO\nwith f: TextIO = open("x") {\n    print(f.read())\n}',
-        'fn g() -> Any {\n    return open("x")\n}',
-        'fn g() -> Any {\n    let f: Any = open("x")\n    return f\n}',
-        'let files: List[Any] = [open("x")]',
+        'use io.TextIOBase\nfn g() -> TextIOBase {\n    return open("x")\n}',
+        'use io.TextIOBase\nfn g() -> TextIOBase {\n    let f: TextIOBase = open("x")\n    return f\n}',
+        'use io.TextIOBase\nlet files: List[TextIOBase] = [open("x")]',
         'print(open("x"))',
         'use contextlib.closing\nuse typing.TextIO\nwith f: TextIO = closing(open("x")) {\n}',
     ],

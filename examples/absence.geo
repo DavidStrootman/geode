@@ -1,6 +1,6 @@
-// Absence: `Nothing`, bare `return` and `is Nothing` (D12).
+// Absence: `Nothing`, bare `return`, `is Nothing`, `??`, `!!` and `unset` (D12).
 
-use geode.std.nothing.or_else
+use geode.std.AbsentError
 
 struct User {
     name: str
@@ -29,18 +29,28 @@ fn describe(name: str) -> str {
     if user is Nothing {
         return name + ": not found"
     }
-    return name + ": " + or_else(user.email, "no email")
+    // `??` replaces only absence (D12.14).
+    return name + ": " + (user.email ?? "no email")
 }
 
 print(describe("ada"))
 print(describe("linus"))
 print(describe("grace"))
 
-// A declaration without a value starts absent (D6.8).
+// A declaration without a value starts absent (D6.8), and `unset` makes it absent again (D12.21).
 let cached: str or Nothing
 print(cached is Nothing)
 cached = "filled"
 print(cached is not Nothing)
+unset cached
+print(cached ?? "empty again")
+
+// `!!` accepts the error: it raises `AbsentError` when the value is absent (D12.17).
+try {
+    print(find_user("grace") !! "grace must exist")
+} catch err: AbsentError {
+    print("error: " + str(err))
+}
 
 // `loop` runs until `break` (D5.8).
 let queue: List[int] = [3, 1, 2]

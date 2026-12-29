@@ -5,4 +5,5 @@ age 7
 not a number: seven
 failed: x
 caught again: x
+bad port, caused by ParseError(text='eighty')
 first line / second line

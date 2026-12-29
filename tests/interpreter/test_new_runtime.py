@@ -1,9 +1,8 @@
-"""Runtime behaviour of errors, `with`, equality, defaults and `MISSING`."""
+"""Runtime behaviour of errors, `with`, equality and defaults."""
 
 import pytest
 
 from geode import GeodeRuntimeError, GeodeTypeError, run_source
-from geode.builtins import MISSING
 from tests.helpers import dedent, run, run_lines
 
 
@@ -158,13 +157,62 @@ def test_with_binding_type_checked():
     assert "`t` is declared as `int`" in error.message
 
 
-def test_typing_classes_check_only_absence():
-    # D8.17
+def test_typing_classes_explain_the_failed_check():
+    # D8.18, D8.19: `typing.TextIO` describes no real class, so the check fails with a hint.
+    error = runtime_error(
+        'use typing.TextIO\nuse io.StringIO\nlet f: TextIO = StringIO("hi")'
+    )
+    assert error.message.startswith("`f` is declared as `TextIO`")
+    assert (
+        error.hint is not None
+        and "io.TextIOBase" in error.hint
+        and "unchecked" in error.hint
+    )
     assert (
         run(
-            'use typing.TextIO\nuse io.StringIO\nlet f: TextIO = StringIO("hi")\nprint(f.read())'
+            'use io.(StringIO, TextIOBase)\nlet f: TextIOBase = StringIO("hi")\nprint(f.read())'
         )
         == "hi\n"
+    )
+
+
+def test_unchecked_skips_the_type_check_but_not_absence():
+    # D8.20, D8.21
+    program = 'use typing.TextIO\nuse io.StringIO\nuse geode.std.py.unchecked\nlet f: TextIO = unchecked(StringIO("hi"))\nprint(f.read())'
+    assert run(program) == "hi\n"
+    absent = "use typing.TextIO\nuse io.StringIO\nuse geode.std.py.unchecked\nfn get() -> StringIO or Nothing {\n    return\n}\nlet f: TextIO = unchecked(get())"
+    assert "absence" in runtime_error(absent).message
+    # The static check can't see this one (`g` hides `f`), so it's caught when it runs.
+    geode_type = "use geode.std.py.unchecked\nfn f(n: int) -> int {\n    return n\n}\nlet g: fn(n: int) -> int = f\nprint(g(unchecked(1)))"
+    assert "`unchecked` isn't needed" in runtime_error(geode_type).message
+
+
+def test_types_isinstance_refuses_check_only_absence():
+    # D8.18: a plain Protocol, TypedDict and NewType are only checked for absence.
+    m = module(
+        """
+        use tests.interpreter.resources.(Named, Movie, UserId)
+        let n: Named = 3
+        let movie: Movie = ["title": "x"]
+        let id: UserId = 5
+        """
+    )
+    assert m.n == 3 and m.movie == {"title": "x"} and m.id == 5
+    absent = "use tests.interpreter.resources.Named\nfn f() -> int or Nothing {\n    return\n}\nlet n: Named = f()"
+    assert "absence" in runtime_error(absent).message
+
+
+def test_python_generics_are_taken_apart():
+    # D8.18
+    error = runtime_error(
+        'use json\nuse collections.abc.Sequence\nlet xs: Sequence[int] = json.loads("[1, \\"two\\"]")'
+    )
+    assert "element 1" in error.message
+    assert (
+        run(
+            'use collections.abc.Mapping\nlet m: Mapping[str, int] = ["a": 1]\nprint(m["a"])'
+        )
+        == "1\n"
     )
 
 
@@ -179,17 +227,19 @@ def test_strict_equality_at_runtime():
         "True",
     ]
     with pytest.raises(GeodeTypeError, match="can't compare"):
-        module('let a: Any = 1\nlet b: Any = "1"\nprint(a == b)')
+        module('let a: int or str = 1\nlet b: int or str = "1"\nprint(a == b)')
     with pytest.raises(GeodeTypeError, match="can't compare"):
-        module("let a: Any = True\nlet b: Any = 1\nprint(a == b)")
+        module("let a: bool or int = True\nlet b: bool or int = 1\nprint(a == b)")
     with pytest.raises(GeodeTypeError, match="can't compare"):
-        module("let a: Any = [1]\nlet t: Tuple[int] = [1]\nprint(a == t)")
+        module("let a: List[int] or str = [1]\nlet t: Tuple[int] = [1]\nprint(a == t)")
     absent = runtime_error(
         'fn f() -> str or Nothing {\n    return\n}\nlet x: str or Nothing = f()\nprint(x == "a")'
     )
     assert absent.hint == "test for absence with `is Nothing` first (D10.30)"
     with pytest.raises(GeodeTypeError, match="can't compare"):
-        module('let a: Any = [1, "x"]\nlet b: Any = [1, 2]\nprint(a == b)')
+        module(
+            'let a: List[int or str] = [1, "x"]\nlet b: List[int or str] = [1, 2]\nprint(a == b)'
+        )
 
 
 def test_python_objects_keep_their_eq():
@@ -216,7 +266,7 @@ def test_struct_equality():
     """
     assert run_lines(program) == ["True", "True", "True"]
     error = runtime_error(
-        "struct A {\n    x: int\n}\nstruct B extends A {\n}\nlet a: Any = A(x=1)\nlet b: Any = B(x=1)\nprint(a == b)"
+        "struct A {\n    x: int\n}\nstruct B extends A {\n}\nlet a: A or B = A(x=1)\nlet b: A or B = B(x=1)\nprint(a == b)"
     )
     assert (
         isinstance(error, GeodeTypeError)
@@ -245,25 +295,28 @@ def test_defaults_and_markers_at_runtime():
         m.f(1, 2, 3)
 
 
-def test_missing_guard_and_poison():
-    # D5.14, D5.19
+def test_defaults_are_evaluated_on_every_call():
+    # D5.20, D5.21: a mutable default is never shared, and names are read when it's used.
     m = module(
         """
-        fn add(item: int, items: List[int] or Missing = MISSING) -> List[int] {
-            if items is Missing { items = [] }
+        let start: int = 1
+        fn add(item: int, items: List[int] = []) -> List[int] {
             items.append(item)
             return items
         }
+        fn first(n: int = start) -> int {
+            return n
+        }
         let a: List[int] = add(1)
         let b: List[int] = add(2)
+        let before: int = first()
+        start = 5
+        let after: int = first()
         """
     )
     assert m.a == [1] and m.b == [2]
-    assert repr(MISSING) == "MISSING"
-    with pytest.raises(GeodeRuntimeError, match="still `MISSING`"):
-        _ = MISSING + 1
-    with pytest.raises(GeodeRuntimeError, match="still `MISSING`"):
-        len(MISSING)
+    assert (m.before, m.after) == (1, 5)
+    assert m.add(3) == [3] and m.add(4) == [4]
 
 
 def test_use_binds_name_then_submodule():

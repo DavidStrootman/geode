@@ -1,4 +1,5 @@
 // Structs, a union of structs and pattern matching (D14, D15).
+// Patterns match fields by name; `let` binds a field (D14.4, D14.7).
 
 struct Circle {
     r: float
@@ -19,16 +20,16 @@ type Shape = Circle or Rect
 // so no final `return` is needed (D5.7, D5.9).
 fn area(shape: Shape) -> float {
     match shape {
-        Circle(r) => { return 3.14159 * r * r }
-        Rect(w, h) => { return w * h }
+        Circle(let r) => { return 3.14159 * r * r }
+        Rect(let w, let h) => { return w * h }
     }
 }
 
 fn describe(shape: Shape) -> str {
     match shape {
-        Circle(r) => { return "circle with radius " + str(r) }
+        Circle(let r) => { return "circle with radius " + str(r) }
         Rect(w=2.0, h=2.0) => { return "the 2 by 2 square" }
-        Rect(w, h) => { return "rectangle " + str(w) + " by " + str(h) }
+        Rect(let w, let h) => { return "rectangle " + str(w) + " by " + str(h) }
     }
 }
 

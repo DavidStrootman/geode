@@ -26,7 +26,7 @@ def test_redeclaration_in_function_is_an_error():
         "let x: int = 0\n    if True { let x: int = 1 }",
         "let s: int = 0\n    for s: int in [1] { }",
         "if True { let y: int = 0; for y: int in [1] { } }",
-        "let r: int = 0\n    match 1 { r => { } }",
+        "let r: int = 0\n    match 1 { let r => { } }",
     ],
 )
 def test_shadowing_in_function_is_an_error(body):
@@ -234,7 +234,7 @@ def test_nothing_is_not_a_value():
     # D12.1, D19.8
     diagnostic = error("let x: str or Nothing = Nothing")
     assert diagnostic.message == "`Nothing` is a type, not a value"
-    assert error("let x: Any = List").message == "`List` is a type, not a value"
+    assert error("let x: int = List").message == "`List` is a type, not a value"
 
 
 def test_there_is_no_none_literal():
@@ -343,11 +343,15 @@ def test_duplicate_struct_members():
 
 
 def test_bare_struct_name_in_pattern_is_an_error():
-    # D14.5
+    # D14.8
     diagnostic = error(
-        "struct Circle {\n    r: float\n}\nmatch 1 {\n    Circle => { }\n}"
+        "struct Circle {\n    r: float\n}\nmatch 1 {\n    Circle => { }\n    _ => { }\n}"
     )
-    assert diagnostic.hint == "to match the type, write `Circle()` (D14.5)"
+    assert diagnostic.message == "`Circle` is a type, not a value"
+    assert (
+        diagnostic.hint
+        == "to match the type, write `Circle()`; to bind the value, write `let name` (D14.8)"
+    )
 
 
 def test_break_outside_loop():
@@ -408,7 +412,7 @@ def test_inherited_fields_in_constructor_and_patterns():
         }
         let b: B = B(x=1, y=2)
         match b {
-            B(x, y) => { print(x + y) }
+            B(let x, let y) => { print(x + y) }
             _ => { }
         }
         """

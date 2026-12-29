@@ -14,7 +14,7 @@ def first(text: str) -> ast.Stmt:
 
 
 def expr(text: str) -> ast.Expr:
-    stmt = first(f"let v: Any = {text}")
+    stmt = first(f"let v: int = {text}")
     assert isinstance(stmt, ast.Let) and stmt.value is not None
     return stmt.value
 
@@ -159,7 +159,7 @@ def test_indexing_is_told_apart_from_literals():
 
 
 def test_mixed_literal_is_an_error():
-    assert "can't mix" in error("let x: Any = [1, 2: 3]").message
+    assert "can't mix" in error("let x: List[int] = [1, 2: 3]").message
 
 
 def test_partials():
@@ -222,12 +222,12 @@ def test_pipe_in_types_is_an_error():
 
 
 def test_match_arms():
-    # D14.1, D14.2
+    # D14.1, D14.2, D14.4, D14.7
     stmt = first(
         """
         match shape {
-            Circle(r) => { return 1 }
-            Rect(w, h=hh) => {
+            Circle(let r) => { return 1 }
+            Rect(let w, h=1.0, let d as depth) => {
                 return 2
             }
             _ => { return 3 }
@@ -236,13 +236,22 @@ def test_match_arms():
     )
     assert isinstance(stmt, ast.Match) and len(stmt.arms) == 3
     rect = stmt.arms[1].pattern
-    assert isinstance(rect, ast.ClassPattern) and rect.keywords[0].name == "h"
+    assert isinstance(rect, ast.ClassPattern)
+    assert [(f.name, type(f.pattern).__name__) for f in rect.fields] == [
+        ("w", "CapturePattern"),
+        ("h", "LiteralPattern"),
+        ("d", "CapturePattern"),
+    ]
+    capture = rect.fields[2].pattern
+    assert isinstance(capture, ast.CapturePattern) and capture.name == "depth"
     assert isinstance(stmt.arms[2].pattern, ast.WildcardPattern)
 
 
 def test_patterns():
+    # D14.4 to D14.6
     stmt = first(
-        'match x {\n 1 => { a() }\n -2 => { a() }\n "s" => { a() }\n True => { a() }\n Nothing => { a() }\n n => { a() }\n}'
+        'match x {\n 1 => { a() }\n -2 => { a() }\n "s" => { a() }\n True => { a() }\n Nothing => { a() }\n'
+        " QUIT => { a() }\n pygame.QUIT => { a() }\n let n => { a() }\n _ => { a() }\n}"
     )
     assert isinstance(stmt, ast.Match)
     assert [type(arm.pattern).__name__ for arm in stmt.arms] == [
@@ -251,10 +260,23 @@ def test_patterns():
         "LiteralPattern",
         "LiteralPattern",
         "NothingPattern",
+        "ValuePattern",
+        "ValuePattern",
         "CapturePattern",
+        "WildcardPattern",
     ]
     second = stmt.arms[1].pattern
     assert isinstance(second, ast.LiteralPattern) and second.value == -2
+    dotted = stmt.arms[6].pattern
+    assert isinstance(dotted, ast.ValuePattern) and isinstance(
+        dotted.value, ast.Attribute
+    )
+
+
+def test_class_patterns_have_no_positional_parts():
+    # D14.7
+    diagnostic = error("match s {\n    Circle(r) => { a() }\n}")
+    assert diagnostic.message == "class patterns match fields by name"
 
 
 def test_match_arm_body_must_be_a_block():
@@ -262,9 +284,12 @@ def test_match_arm_body_must_be_a_block():
 
 
 def test_pattern_binding_with_type_is_an_error():
-    # D8.6
-    diagnostic = error("match s {\n    Circle(r: float) => { a() }\n}")
-    assert diagnostic.message == "pattern bindings don't have a type"
+    # D8.6 (see O50)
+    for text in [
+        "match s {\n    Circle(let r: float) => { a() }\n}",
+        "match s {\n    let n: int => { a() }\n}",
+    ]:
+        assert error(text).message == "pattern bindings don't have a type"
 
 
 def test_struct_declaration():

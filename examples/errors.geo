@@ -2,7 +2,7 @@
 
 use os.path.join
 use tempfile.TemporaryDirectory
-use typing.TextIO
+use io.TextIOBase
 
 struct ParseError extends Exception {
     text: str
@@ -34,7 +34,7 @@ fn describe(raw: str) -> str {
         return "age " + str(parse_age(raw))
     } catch err: InputError {
         match err {
-            ParseError(text) => { return "not a number: " + text }
+            ParseError(let text) => { return "not a number: " + text }
             ValueError() => { return "bad value" }
         }
     }
@@ -50,6 +50,19 @@ fn logged_parse(raw: str) -> int or raises ParseError {
     }
 }
 
+// `raise ... from err` keeps the original error as the cause (D16.21).
+struct ConfigError extends Exception {
+    key: str
+}
+
+fn read_port(text: str) -> int or raises ConfigError {
+    try {
+        return parse_age(text)
+    } catch err: ParseError {
+        raise ConfigError(key="port") from err
+    }
+}
+
 print(safe_age("42"))
 print(safe_age("forty"))
 print(describe("7"))
@@ -59,16 +72,22 @@ try {
 } catch err: ParseError {
     print("caught again: " + err.text)
 }
+try {
+    print(read_port("eighty"))
+} catch err: ConfigError {
+    print("bad " + err.key + ", caused by " + repr(err.__cause__))
+}
 
 // `with` closes resources when the block ends; several are separated by commas (D16.15, D16.16).
 fn write_and_read(directory: str) -> str {
     let path: str = join(directory, "note.txt")
-    with out: TextIO = open(path, "w") {
+    // `open()` returns an `io.TextIOWrapper`, which is a `TextIOBase`, not a `typing.TextIO` (D8.19).
+    with out: TextIOBase = open(path, "w") {
         out.write("first line\nsecond line\n")
     }
     with (
-        first: TextIO = open(path),
-        second: TextIO = open(path)
+        first: TextIOBase = open(path),
+        second: TextIOBase = open(path)
     ) {
         second.readline()
         return first.readline().strip() + " / " + second.readline().strip()

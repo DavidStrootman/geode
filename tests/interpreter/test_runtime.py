@@ -121,7 +121,7 @@ def test_collection_literals_follow_the_declared_type():
 
 def test_default_collection_is_list():
     # D7.3, D7.8
-    m = module("let xs: Any = [1, 2]\nlet m: Any = [1: 2]")
+    m = module("let xs: Iterable[int] = [1, 2]\nlet m: Iterable[int] = [1: 2]")
     assert m.xs == [1, 2] and m.m == {1: 2}
 
 
@@ -173,7 +173,7 @@ def test_ambiguous_union_literal_is_an_error():
 def test_python_calls_get_lists():
     # D3.4
     m = module(
-        "use json\nlet text: str = json.dumps([1, 2])\nlet back: Any = json.loads(text)"
+        "use json\nlet text: str = json.dumps([1, 2])\nlet back: List[int] = json.loads(text)"
     )
     assert m.text == "[1, 2]" and type(m.back) is list
 
@@ -221,13 +221,16 @@ def test_bool_int_float_rules():
     assert run("let y: float = 2\nprint(y)") == "2\n"
 
 
-def test_any_excludes_absence():
-    # D8.11
-    import_none = "use geode.std.nothing.none\n"
-    assert "absence" in runtime_error(import_none + "let x: Any = none").message
+def test_any_is_not_a_type():
+    # D8.22
+    from tests.helpers import error
+
+    diagnostic = error("let x: Any = 1")
+    assert diagnostic.message == "`Any` isn't allowed as a type"
+    assert diagnostic.hint is not None and "type(value)" in diagnostic.hint
     assert (
-        run(import_none + "let x: Any or Nothing = none\nprint(x is Nothing)")
-        == "True\n"
+        error("use typing.Any\nlet x: Any = 1").message
+        == "`Any` isn't allowed as a type"
     )
 
 
@@ -282,7 +285,9 @@ def test_type_tests():
 
 def test_for_checks_each_element():
     # D8.7
-    error = runtime_error('let xs: Any = [1, "two"]\nfor x: int in xs { print(x) }')
+    error = runtime_error(
+        'use json\nlet xs: Iterable[int] = json.loads("[1, \\"two\\"]")\nfor x: int in xs { print(x) }'
+    )
     assert error.message.startswith("loop variable `x` is declared as `int`")
 
 
@@ -385,35 +390,45 @@ def test_match_no_arm_matches():
     assert error.message == "no arm of this `match` matches a `int` (3)"
 
 
-def test_literal_patterns():
+def test_literal_and_value_patterns():
+    # D14.5: literals and names are compared with strict `==`.
     program = """
-    fn kind(x: Any) -> str {
+    let LIMIT: int = 10
+    fn kind(x: int) -> str {
         match x {
-            True => { return "true" }
             1 => { return "one" }
             -1 => { return "minus one" }
-            "s" => { return "string" }
+            LIMIT => { return "the limit" }
             _ => { return "other" }
         }
     }
-    print(kind(True))
     print(kind(1))
     print(kind(-1))
-    print(kind("s"))
-    print(kind(1.5))
+    print(kind(10))
+    print(kind(5))
     """
-    assert run_lines(program) == ["true", "one", "minus one", "string", "other"]
+    assert run_lines(program) == ["one", "minus one", "the limit", "other"]
+    error = runtime_error(
+        'match 1 {\n    "one" => { print(1) }\n    _ => { print(2) }\n}'
+    )
+    assert "can't compare" in error.message
 
 
-def test_builtin_class_patterns_bind_the_value():
-    # D14.6
+def test_absence_matches_only_nothing():
+    # D14.5, D14.16
+    program = 'fn f() -> str or Nothing {\n    return\n}\nmatch f() {\n    "a" => { print("a") }\n    Nothing => { print("absent") }\n}'
+    assert run(program) == "absent\n"
+
+
+def test_type_only_class_patterns():
+    # D14.7: `Name()` tests the type only; a `let` capture binds the whole value.
     program = """
-    fn kind(x: Any or Nothing) -> str {
+    fn kind(x: int or str or bool or Nothing) -> str {
         match x {
             Nothing => { return "nothing" }
-            int(n) => { return "int " + str(n) }
+            int() => { return "int" }
             str() => { return "str" }
-            _ => { return "other" }
+            let other => { return "other " + repr(other) }
         }
     }
     print(kind(3))
@@ -421,7 +436,7 @@ def test_builtin_class_patterns_bind_the_value():
     print(kind(True))
     print(kind(kind|1|()))
     """
-    assert run_lines(program) == ["int 3", "str", "other", "str"]
+    assert run_lines(program) == ["int", "str", "other True", "str"]
 
 
 def test_slices_and_indexing():
@@ -449,7 +464,7 @@ def test_keyword_arguments_to_geode_functions():
     assert "`f` has no parameter `c`" in found
     # ...and when the call can't be seen before running, when it runs.
     error = runtime_error(
-        "fn f(a: int) -> int {\n    return a\n}\nlet g: Any = f\nprint(g(c=1))"
+        "fn f(a: int) -> int {\n    return a\n}\nlet g: fn(a: int) -> int = f\nprint(g(c=1))"
     )
     assert error.message == "`f` has no parameter `c`"
 

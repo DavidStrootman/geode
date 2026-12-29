@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import types
+from typing import NewType, Protocol, TypedDict
 
 
 class Tracked:
@@ -22,3 +23,16 @@ class Tracked:
     ) -> None:
         suffix = f" {exc_type.__name__}" if exc_type is not None else ""
         self.log.append(f"exit {self.name}{suffix}")
+
+
+class Named(Protocol):
+    """A plain Protocol: `isinstance` refuses it, so only absence is checked (D8.18)."""
+
+    name: str
+
+
+class Movie(TypedDict):
+    title: str
+
+
+UserId = NewType("UserId", int)

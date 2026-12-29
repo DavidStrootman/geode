@@ -51,8 +51,8 @@ def test_exhaustive_match_over_union_covers_every_path():
         + """
 fn area(shape: Shape) -> float {
     match shape {
-        Circle(r) => { return 3.14 * r * r }
-        Rect(w, h) => { return w * h }
+        Circle(let r) => { return 3.14 * r * r }
+        Rect(let w, let h) => { return w * h }
     }
 }
 """
@@ -65,7 +65,7 @@ def test_non_exhaustive_match_does_not_cover_every_path():
         + """
 fn area(shape: Shape) -> float {
     match shape {
-        Circle(r) => { return 3.14 * r * r }
+        Circle(let r) => { return 3.14 * r * r }
     }
 }
 """
@@ -79,8 +79,8 @@ def test_refutable_sub_pattern_is_not_exhaustive():
         + """
 fn area(shape: Shape) -> float {
     match shape {
-        Circle(r) => { return r }
-        Rect(1.0, h) => { return h }
+        Circle(let r) => { return r }
+        Rect(w=1.0, let h) => { return h }
     }
 }
 """
@@ -96,7 +96,7 @@ fn area(shape: Shape) -> float {
             "Nothing => { return 0 }\n        str(t) => { return 1 }",
         ),
         ("x: int", "_ => { return 1 }"),
-        ("x: int", "n => { return n }"),
+        ("x: int", "let n => { return n }"),
     ],
 )
 def test_other_exhaustive_matches(param, arms):
@@ -118,9 +118,9 @@ def test_catch_all_with_assert_never():
         + """
 fn perimeter(shape: Shape) -> float {
     match shape {
-        Circle(r) => { return 2 * 3.14 * r }
-        Rect(w, h) => { return 2 * (w + h) }
-        other => { assert_never(other) }
+        Circle(let r) => { return 2 * 3.14 * r }
+        Rect(let w, let h) => { return 2 * (w + h) }
+        let other => { assert_never(other) }
     }
 }
 """

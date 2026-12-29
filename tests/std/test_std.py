@@ -3,7 +3,7 @@
 import pytest
 
 from geode import GeodeRuntimeError, std
-from geode.std import func, nothing, ops
+from geode.std import AbsentError, func, ops, py, replace
 from tests.helpers import run, run_lines
 
 
@@ -36,14 +36,14 @@ def test_helpers():
     assert func.identity(5) == 5
 
 
-def test_nothing_helpers():
-    # D12.14 to D12.16
-    assert nothing.none is None
-    assert nothing.or_else(None, 3) == 3
-    assert nothing.or_else(0, 3) == 0
-    assert nothing.expect(1, "msg") == 1
-    with pytest.raises(GeodeRuntimeError, match="missing"):
-        nothing.expect(None, "missing")
+def test_absence_and_interop_helpers():
+    # D12.18, D12.20, D8.20, D15.28
+    assert py.none is None
+    assert issubclass(AbsentError, ValueError)
+    assert isinstance(py.unchecked(3), py.Unchecked)
+    assert repr(py.unchecked(3)) == "unchecked(3)"
+    with pytest.raises(GeodeRuntimeError, match="needs a struct"):
+        replace(3, x=1)
 
 
 def test_std_from_geode():
@@ -52,7 +52,7 @@ def test_std_from_geode():
     use geode.std.ops.bit_or as bool_mask
     use geode.std.ops.any_of
     use geode.std.ops
-    use geode.std.nothing.none
+    use geode.std.py.none
     print(bool_mask(1, 2))
     print(any_of(1, 2, 4))
     print(ops.mul(3, 4))

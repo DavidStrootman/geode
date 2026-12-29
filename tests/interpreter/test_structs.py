@@ -51,14 +51,20 @@ def test_struct_equality_and_hashing():
 
 def test_positional_creation_is_a_runtime_error_too():
     # D15.3: also when the check can't see it statically.
-    error = runtime_error(POINT + "let make: Any = Point\nlet p: Any = make(1.0)")
+    error = runtime_error(
+        POINT
+        + "let make: fn(*, x: float, y: float = ...) -> Point = Point\nlet p: Point = make(1.0)"
+    )
     assert error.message == "struct `Point` must be created with keyword arguments"
 
 
 def test_missing_and_unknown_fields():
     assert (
         "needs the field(s) `x`"
-        in runtime_error(POINT + "let make: Any = Point\nlet p: Any = make()").message
+        in runtime_error(
+            POINT
+            + "let make: fn(*, x: float, y: float = ...) -> Point = Point\nlet p: Point = make()"
+        ).message
     )
     assert (
         "struct `Point` has no field `z`"
@@ -105,7 +111,7 @@ def test_strictness_applies_to_python_callers():
 
 def test_absent_field_needs_nothing():
     error = runtime_error(
-        "use geode.std.nothing.none\nstruct U {\n    email: str\n}\nlet u: U = U(email=none)"
+        "fn get() -> str or Nothing {\n    return\n}\nstruct U {\n    email: str\n}\nlet u: U = U(email=get())"
     )
     assert (
         error.message
@@ -135,20 +141,19 @@ def test_structs_are_real_python_classes():
         "label": str | None,
         "weights": dict[str, tuple[int, float]],
     }
-    assert m.Point.__match_args__ == ("x", "y")
     assert m.Point.__module__ == "__main__"
 
 
-def test_patterns_match_fields_by_position_and_keyword():
-    # D15.6, D14.4
+def test_patterns_match_fields_by_name():
+    # D14.4, D14.7
     program = (
         POINT
         + """
 fn where(p: Point) -> str {
     match p {
-        Point(0.0, 0.0) => { return "origin" }
-        Point(x, y=0.0) => { return "on the x axis at " + str(x) }
-        Point() => { return "elsewhere" }
+        Point(x=0.0, y=0.0) => { return "origin" }
+        Point(y=0.0, let x) => { return "on the x axis at " + str(x) }
+        Point(let x as px, let y as py) => { return str(px) + ", " + str(py) }
     }
 }
 print(where(Point(x=0.0)))
@@ -156,7 +161,31 @@ print(where(Point(x=2.0)))
 print(where(Point(x=2.0, y=1.0)))
 """
     )
-    assert run_lines(program) == ["origin", "on the x axis at 2.0", "elsewhere"]
+    assert run_lines(program) == ["origin", "on the x axis at 2.0", "2.0, 1.0"]
+
+
+def test_nested_class_patterns():
+    program = (
+        POINT
+        + """
+struct Line {
+    start: Point
+    end: Point
+}
+match Line(start=Point(x=1.0), end=Point(x=2.0)) {
+    Line(start=Point(let x)) => { print(x) }
+}
+"""
+    )
+    assert run(program) == "1.0\n"
+
+
+def test_unknown_field_in_pattern_on_python_object():
+    # D14.7, D14.17: a Python class's fields are only known when the match runs.
+    error = runtime_error(
+        "use fractions.Fraction\nmatch Fraction(1, 2) {\n    Fraction(let nope) => { print(nope) }\n}"
+    )
+    assert error.message == "`Fraction` has no field `nope`"
 
 
 INHERITANCE = """
@@ -205,11 +234,11 @@ def test_subclass_is_accepted_for_base_type():
     assert run(program) == "hi b (admin)\n"
 
 
-def test_inherited_fields_come_first_in_patterns():
+def test_inherited_fields_in_patterns():
     # D15.18
     program = (
         INHERITANCE
-        + 'match Admin(name="c", level=3) {\n    Admin(n, a, l) => { print(n + str(a) + str(l)) }\n    _ => { }\n}'
+        + 'match Admin(name="c", level=3) {\n    Admin(let name, let age, let level) => { print(name + str(age) + str(level)) }\n}'
     )
     assert run(program) == "c03\n"
 

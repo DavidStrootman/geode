@@ -1,4 +1,4 @@
-// Parameters: defaults, `/` and `*`, and the `MISSING` sentinel (D5.10 to D5.19).
+// Parameters: defaults, and the `/` and `*` markers (D5.10 to D5.21).
 
 fn greet(name: str, greeting: str = "Hello") -> str {
     return greeting + ", " + name + "!"
@@ -12,9 +12,8 @@ fn clamp(value: float, /, low: float, high: float, *, strict: bool = False) -> f
     return value
 }
 
-// A mutable default uses `MISSING` and a guard (D5.13, D5.14).
-fn add(item: int, items: List[int] or Missing = MISSING) -> List[int] {
-    if items is Missing { items = [] }
+// A default is evaluated on every call, so a mutable default is never shared (D5.20).
+fn add(item: int, items: List[int] = []) -> List[int] {
     items.append(item)
     return items
 }

@@ -12,7 +12,7 @@ use sys
 use pygame
 use random.Random
 use contextlib.ExitStack
-use geode.std.nothing.none
+use geode.std.py.none
 
 const WIDTH: int = 480
 const HEIGHT: int = 640
@@ -37,8 +37,8 @@ struct Settings {
 fn parse_int(option: str, text: str) -> int or raises SettingsError {
     try {
         return int(text)
-    } catch _: ValueError {
-        raise SettingsError(message=option + " needs a whole number, not " + repr(text))
+    } catch err: ValueError {
+        raise SettingsError(message=option + " needs a whole number, not " + repr(text)) from err
     }
 }
 
@@ -153,13 +153,22 @@ fn update(game: Game, left: bool, right: bool) -> Nothing {
     return
 }
 
+fn handle_key(game: Game, key: int) -> Nothing {
+    match key {
+        pygame.K_ESCAPE => { game.running = False }
+        pygame.K_r => { if game.over { restart(game) } }
+        _ => { }
+    }
+    return
+}
+
 fn handle_events(game: Game) -> Nothing {
+    // Dotted names in patterns are values, compared with `==` (D14.5).
     for event: pygame.event.Event in pygame.event.get() {
-        if event.type == pygame.QUIT {
-            game.running = False
-        } else if event.type == pygame.KEYDOWN {
-            if event.key == pygame.K_ESCAPE { game.running = False }
-            if event.key == pygame.K_r and game.over { restart(game) }
+        match event.type {
+            pygame.QUIT => { game.running = False }
+            pygame.KEYDOWN => { handle_key(game, event.key) }
+            _ => { }
         }
     }
     return
@@ -191,6 +200,7 @@ fn run(settings: Settings) -> int {
         stack.callback(pygame.quit)
         let screen: pygame.Surface = pygame.display.set_mode([WIDTH, HEIGHT])
         pygame.display.set_caption("Dodge")
+        // `none` passes Python's `None`, here for pygame's default font (D12.20).
         let font: pygame.font.Font = pygame.font.Font(none, 28)
         let clock: pygame.time.Clock = pygame.time.Clock()
         let game: Game = Game(player=new_player(), rng=Random(settings.seed))

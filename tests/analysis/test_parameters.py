@@ -1,4 +1,4 @@
-"""Parameter rules (D5.10 to D5.19, D5.29 to D5.32, D6.13) and other new checks."""
+"""Parameter rules (D5.10 to D5.21, D5.45, D6.13) and other new checks."""
 
 import pytest
 
@@ -15,77 +15,39 @@ def test_defaults_come_last():
     assert_clean("fn f(a: int = 1, *, b: int) -> int {\n    return a + b\n}")
 
 
-@pytest.mark.parametrize("default", ["1", "-1", "2.5", '"text"', "True", "[0, 0]"])
-def test_immutable_defaults(default):
-    # D5.13, D5.30
-    type_ = "Tuple[int, int]" if default.startswith("[") else "Any"
-    assert_clean(f"fn f(x: {type_} = {default}) -> Nothing {{\n    return\n}}")
-
-
-@pytest.mark.parametrize("default", ["[]", "[1]", "[:]", "list()", "LIMIT"])
-def test_mutable_defaults_are_errors(default):
-    # D5.13
-    diagnostic = error(
-        f"const LIMIT: int = 3\nfn f(x: Any = {default}) -> Nothing {{\n    return\n}}"
-    )
-    assert diagnostic.message == "the default value of `x` must be immutable"
-    assert diagnostic.hint is not None and "MISSING" in diagnostic.hint
-
-
-def test_missing_default_needs_missing_type():
-    # D5.14
-    diagnostic = error("fn f(xs: List[int] = MISSING) -> int {\n    return 1\n}")
-    assert (
-        diagnostic.message
-        == "parameter `xs` has the default `MISSING`, so its type needs `or Missing`"
-    )
-
-
-def test_missing_only_as_default():
-    # D5.14, D5.29
-    assert (
-        error("let m: Any = MISSING").message
-        == "`MISSING` may only be used as a parameter default"
-    )
-    assert error("let m: Any = Missing").message == "`Missing` is a type, not a value"
-
-
 @pytest.mark.parametrize(
-    "body",
-    [
-        "if items is Missing { items = [] }\n    return len(items)",
-        "if items is Missing { return 0 }\n    return len(items)",
-        "if items is not Missing { return len(items) }\n    return 0",
-        "if items is Missing { items = [] } else { items.append(1) }\n    return len(items)",
-        "print(1)\n    if items is Missing { items = [1] }\n    return len(items)",
-    ],
+    "default", ["1", "-1", "2.5", '"text"', "True", "[]", "[1]", "LIMIT", "len(NAMES)"]
 )
-def test_missing_guards(body):
-    # D5.15, D5.31
-    assert_clean(
-        f"fn f(items: List[int] or Missing = MISSING) -> int {{\n    {body}\n}}"
+def test_any_expression_is_a_default(default):
+    # D5.20: defaults are expressions, evaluated on every call.
+    type_ = "List[int]" if default.startswith("[") else "int or float or str or bool"
+    program = f"const LIMIT: int = 3\nconst NAMES: List[str] = []\nfn f(x: {type_} = {default}) -> Nothing {{\n    return\n}}"
+    assert_clean(program)
+
+
+def test_default_cant_refer_to_parameters_or_fields():
+    # D5.21
+    assert (
+        error("fn f(a: int, b: int = a + 1) -> int {\n    return b\n}").message
+        == "a default can't refer to the parameter `a`"
+    )
+    assert (
+        error("struct P {\n    a: int\n    b: int = a\n}").message
+        == "a default can't refer to the field `a`"
     )
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "return len(items)",
-        "if True { items = [] }\n    return len(items)",
-        "for i: int in range(1) { items = [] }\n    return len(items)",
-        "print(items)\n    return 0",
-    ],
-)
-def test_missing_used_before_replaced(body):
-    # D5.15
-    diagnostic = error(
-        f"fn f(items: List[int] or Missing = MISSING) -> int {{\n    {body}\n}}"
+def test_missing_is_gone():
+    # D5.13 to D5.16 are superseded: `MISSING` and `Missing` are ordinary undefined names now.
+    assert (
+        error("fn f(x: List[int] or Missing = []) -> int {\n    return 1\n}").message
+        == "unknown type `Missing`"
     )
-    assert diagnostic.message == "`items` may still be `MISSING` here"
+    assert error("let m: int = MISSING").message == "`MISSING` is not defined"
 
 
 def test_known_calls_are_checked():
-    # D5.32, D6.13
+    # D5.45, D6.13
     fn = "fn f(a: int, /, b: int, *, c: int = 0) -> int {\n    return a\n}\n"
     assert {d.message for d in errors(fn + "print(f(1, 2, 3))")} == {
         "`f` takes 2 positional argument(s), but 3 were given"

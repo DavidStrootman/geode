@@ -3,6 +3,8 @@ linus: no email
 grace: not found
 True
 True
+empty again
+error: grace must exist
 2
 1
 3
