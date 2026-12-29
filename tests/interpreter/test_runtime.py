@@ -385,8 +385,9 @@ def test_error_has_geode_location():
 
 
 def test_match_no_arm_matches():
-    # D14.9
-    error = runtime_error("match 3 {\n    1 => { print(1) }\n}")
+    # D14.14: only possible when a type check was skipped, here with `unchecked`.
+    program = "use pathlib.Path\nuse geode.std.py.unchecked\nlet p: Path = unchecked(3)\nmatch p {\n    Path() => { print(1) }\n}"
+    error = runtime_error(program)
     assert error.message == "no arm of this `match` matches a `int` (3)"
 
 
@@ -416,7 +417,7 @@ def test_literal_and_value_patterns():
 
 def test_absence_matches_only_nothing():
     # D14.5, D14.16
-    program = 'fn f() -> str or Nothing {\n    return\n}\nmatch f() {\n    "a" => { print("a") }\n    Nothing => { print("absent") }\n}'
+    program = 'fn f() -> str or Nothing {\n    return\n}\nmatch f() {\n    "a" => { print("a") }\n    Nothing => { print("absent") }\n    _ => { print("other") }\n}'
     assert run(program) == "absent\n"
 
 

@@ -70,7 +70,7 @@ fn area(shape: Shape) -> float {
 }
 """
     )
-    assert found[0].message == "function `area` can reach its end without `return`"
+    assert found[0].message == "this `match` isn't exhaustive: `Rect` isn't covered"
 
 
 def test_refutable_sub_pattern_is_not_exhaustive():

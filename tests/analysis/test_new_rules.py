@@ -175,7 +175,8 @@ def test_python_class_field_in_const_struct_warns():
     # D15.30
     found = warnings("use pathlib.Path\nconst struct P {\n    p: Path\n}")
     assert found and "may not be hashable" in found[0].message
-    assert_clean("use builtins.bytes\nconst struct P {\n    b: bytes\n}")
+    # D15.29: `bytes` isn't a Geode type, so it counts as a Python class here.
+    assert warnings("use builtins.bytes\nconst struct P {\n    b: bytes\n}")
 
 
 def test_unchecked_rules():

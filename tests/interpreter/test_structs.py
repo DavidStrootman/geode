@@ -174,6 +174,7 @@ struct Line {
 }
 match Line(start=Point(x=1.0), end=Point(x=2.0)) {
     Line(start=Point(let x)) => { print(x) }
+    _ => { }
 }
 """
     )
@@ -183,7 +184,7 @@ match Line(start=Point(x=1.0), end=Point(x=2.0)) {
 def test_unknown_field_in_pattern_on_python_object():
     # D14.7, D14.17: a Python class's fields are only known when the match runs.
     error = runtime_error(
-        "use fractions.Fraction\nmatch Fraction(1, 2) {\n    Fraction(let nope) => { print(nope) }\n}"
+        "use fractions.Fraction\nmatch Fraction(1, 2) {\n    Fraction(let nope) => { print(nope) }\n    _ => { }\n}"
     )
     assert error.message == "`Fraction` has no field `nope`"
 
