@@ -481,6 +481,9 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // if a is b { }               `is` needs a type on the right; use `geode.std.same(a, b)` for identity (D10.13, D10.14)
 // Point(x=1.0) == Point3D(x=1.0)   different struct types (D15.19)
 // fn __add__(self, other: Point) -> Point { ... }   only `__eq__` is supported for now (D15.22)
+// origin.x = 1.0              `Point` is a const struct; use `replace(origin, x=1.0)` (D15.23, D15.28)
+// const struct E extends Exception { }   error structs can't be const (D15.26)
+// const struct Bag { items: List[int] }   `List` isn't hashable (D15.29)
 // use geode.std.ops.*         no glob imports (D18.7)
 // fn f() -> int or raises KeyError { return 1 }   `KeyError` is never raised (D16.20)
 // } 
@@ -524,6 +527,7 @@ fn logged(func: fn(x: int) -> int) -> fn(x: int) -> int {
 // let tags: Set[str] = ["a", "a"]      duplicate element in a Set literal (D11.1)
 // repeat|(log|"warn"|), 2|             nested partial (D9.4)
 // catch e: Exception { } catch e: ValueError { }   the second clause can never run (D16.12)
+// const struct Row { when: datetime }   `datetime` is a Python class and may not be hashable (D15.30)
 // let f: TextIO = open(path)           use `with`: `open()` creates a resource that isn't closed (D16.18)
 // return
 //     compute_value()                  unreachable code after `return`; the

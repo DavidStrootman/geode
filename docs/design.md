@@ -565,10 +565,32 @@ struct Version {
 - Structs compare their fields by default: two `Point`s are equal when all their fields are equal. Comparing two different struct types, including a struct with its base or a struct extending it (`Point` with `Point3D`), is an error under D10.15 (D15.19).
 - A struct may replace the default comparison with its own `__eq__` method, which takes the same struct type and returns `bool`: `fn __eq__(self, other: Point) -> bool`. `!=` follows from it automatically. Because D10.15 is checked first, the method only receives structs of its own type (D15.20).
 
-### 10.5 Special methods
+### 10.5 Const structs
+
+```rust
+const struct Point {
+    x: float
+    y: float
+}
+
+let seen: Set[Point] = [Point(x=0.0, y=0.0)]
+let moved: Point = replace(origin, x=2.0)    // `use geode.std.replace`
+origin.x = 1.0                               // error: `Point` is a const struct
+```
+
+- `const struct` declares a struct whose fields can't be reassigned after it's created. Like a `const` variable (D13.3) this is shallow: an object held in a field keeps its own mutability. Assigning a field of a const struct is an error. Const structs are hashable by their fields, so they can be `Set` elements and mapping keys (D15.23).
+- Every field of a const struct must have a hashable type. Allowed: `int`, `float`, `str`, `bool`, `bytes`, `Nothing`, other const structs, and `Tuple`s and unions made only of allowed types. `List`, `Set`, `Dict`, ordinary structs and `object` are an error. Geode's own types are known from the source, so this is checked before the program runs, with no tracking of values (D15.29).
+- A field whose type is a Python class gives a warning that the type may not be hashable. Geode doesn't check Python classes for now (D15.30).
+- Immutability is declared on the struct as a whole, never per field, so adding a field can't silently make a type unhashable. `const` on a single field is an error (D15.24).
+- A const struct may only extend another const struct, and an ordinary struct can't extend a const struct (D15.25).
+- An error struct can't be const: `const struct X extends Exception` is an error, because Python changes exceptions after they're raised (`__traceback__`, `__context__`, notes). D15.25 already rules out a Python base; this rule gives the specific message (D15.26).
+- A const struct can't define `__eq__`, because Python makes a class with its own `__eq__` unhashable unless it also defines `__hash__`, which isn't allowed (D15.22). See O37 (D15.27).
+- `geode.std.replace(value, field=...)` returns a copy of a struct with the given fields changed. It takes keyword arguments only and checks them like construction (D15.3, D15.11). It works on every struct and is the way to "change" a const struct. The name is provisional (O38) (D15.28).
+
+### 10.6 Special methods
 
 - Methods that implement operators and Python protocols use Python's own names (`__eq__`, `__enter__`, `__iter__`, ...), so they need no translation for interop (D15.21).
-- For now only `__eq__` may be defined. Any other double-underscore method is an error that says it isn't supported yet. More are added when needed (for example `__enter__`/`__exit__` for structs used with `with`, or `__hash__` together with O21) (D15.22).
+- For now only `__eq__` may be defined. Any other double-underscore method is an error that says it isn't supported yet. More are added when needed (for example `__enter__`/`__exit__` for structs used with `with`, or `__hash__` together with O37) (D15.22).
 
 ## 11. Errors and cleanup
 
@@ -689,7 +711,7 @@ use geode.std.ops.(
 - Stdlib functions are named after what they do (`bit_or`, `bit_and`, `union`), not after the character (D10.4).
 - There are variadic helpers for combining several conditions: `any_of(a, b, c)` and `all_of(a, b, c)`, built from `functools.reduce` and `operator.or_`/`operator.and_` (D10.5).
 - Common short functions that would otherwise be lambdas live in a helper module of `geode.std`, like Python's `operator` and `functools`: operator functions (`mul`, `add`, ...), attribute and item getters, and similar. Module names are chosen when the stdlib is built (D10.9).
-- Also in the stdlib: `geode.std.ops.bit_or` (D10.8), `geode.std.ops.floor_div` (D10.10), `geode.std.same` (D10.14), the `MISSING` sentinel (D5.14), `geode.std.py.none` for passing `None` to Python (D12.20), and `AbsentError` (D12.18).
+- Also in the stdlib: `geode.std.ops.bit_or` (D10.8), `geode.std.ops.floor_div` (D10.10), `geode.std.same` (D10.14), the `MISSING` sentinel (D5.14), `replace` (D15.28), `geode.std.py.none` for passing `None` to Python (D12.20), and `AbsentError` (D12.18).
 - The stdlib source lives in `src/geode/std/`, so the folder matches the import name. It can be written in Python first and ported to Geode later (D10.6).
 
 ---
@@ -767,8 +789,8 @@ These decisions were made earlier and later replaced. They're kept so that their
 
 | ID | Question | Notes |
 |---|---|---|
-| O29 | Pydantic integration. Left out for now. The preferred direction was opting in per struct through inheritance (`struct User extends BaseModel`); a global install flag that switches all structs was considered but makes the same code behave differently. Pydantic also needs decorators, class methods and class-level attributes, which Geode doesn't have yet. | Deferred. |
-| O21 | `const` fields, and frozen structs: a mutable struct can't be hashed, so it can't go in a `Set` or be a mapping key. Freeze a struct automatically when all its fields are `const`? | A struct with its own `__eq__` isn't hashable either, as in Python. |
+| O37 | A const struct can't define `__eq__` (D15.27) only because of how Python ties `__eq__` to `__hash__`. That exposes the implementation to the user and is considered bad design. Find a rule that doesn't depend on it, for example deriving the hash from the same fields `__eq__` compares, or letting a struct declare its equality fields instead of writing `__eq__`. | Noted as a design problem; D15.27 holds until it's solved. |
+| O38 | A better name for `geode.std.replace` (D15.28). | `replace` is used for now. |
 | O23 | What structs compile into: a Python `@dataclass` (with `kw_only=True` and `__match_args__` for patterns), a plain class, or something else. | Left open for now. |
 | O36 | Relative imports (Python's `from . import x`). Geode's `super` already means the base class (D15.13), so Rust's `super::` doesn't fit. | Left for later. |
 | O16 | Module exports: how a module exposes functionality to other modules, and whether module-level names may be shadowed inside functions (D13.6). | |
@@ -885,6 +907,9 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] `==` between incompatible types is an error; `int` and `float` compare, `bool` and `int` don't; collections compare by element and kind (D10.15, D10.16)
 - [ ] Structs compare by fields by default, can replace it with their own method, and two different struct types don't compare (D15.19, D15.20)
 - [ ] `__eq__` is the only double-underscore method allowed in a struct; others are an error (D15.21, D15.22)
+- [ ] `const struct`: assigning a field is an error, and instances hash by their fields (D15.23)
+- [ ] A const struct field with an unhashable Geode type is an error (D15.29)
+- [ ] `const` on a field, a const struct extending a non-const base or an exception, an ordinary struct extending a const struct, and `__eq__` in a const struct are errors (D15.24 to D15.27)
 - [ ] A keyword argument the function doesn't take is an error (D6.13)
 - [ ] Using the `MISSING` value for anything but the `is Missing` test raises a clear error (D5.19)
 - [ ] Calling a partial with a keyword it already bound is an error (D9.8)
@@ -918,6 +943,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Helper module with short functions in the style of `operator` and `functools` (D10.9)
 - [ ] `floor_div` in `geode.std.ops` (D10.10)
 - [ ] `geode.std.same(a, b)` for identity (D10.14)
+- [ ] `geode.std.replace` for a copy of a struct with changed fields (D15.28)
 - [ ] Only the builtins of D19.1 and D19.2 are available without `use`; others through `use builtins.x` (D19.1 to D19.4)
 - [ ] The `MISSING` sentinel and its `Missing` type (D5.14)
 - [ ] `AbsentError` in `geode.std`, extending `ValueError`, and `geode.std.py.none` (D12.18, D12.20)
@@ -930,6 +956,7 @@ Each phase lists the checks that show its decisions are implemented. The phases 
 - [ ] Warning for nested partials (D9.4, D11.1)
 - [ ] Warning for unreachable code after `return` (D4.11)
 - [ ] Warning for a `catch` clause that can never run (D16.12)
+- [ ] Warning that a Python class used as a const struct field type may not be hashable (D15.30)
 - [ ] Warning to use `with` for a context manager that isn't used in `with`, returned, stored or passed on (D16.18)
 
 ### Phase 7: type checker
